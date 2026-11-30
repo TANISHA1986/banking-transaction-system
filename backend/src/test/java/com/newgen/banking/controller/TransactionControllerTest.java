@@ -13,6 +13,7 @@ import com.newgen.banking.exception.GlobalExceptionHandler;
 import com.newgen.banking.exception.InactiveAccountException;
 import com.newgen.banking.exception.InsufficientBalanceException;
 import com.newgen.banking.exception.TransactionNotFoundException;
+import com.newgen.banking.executor.TaskRejectedException;
 import com.newgen.banking.service.BatchTransactionService;
 import com.newgen.banking.service.TransactionService;
 import org.junit.jupiter.api.Test;
@@ -199,5 +200,25 @@ class TransactionControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.content[0].transactionId").value("TXN-1"));
+    }
+
+    @Test
+    void deposit_ShouldReturn503_WhenThreadPoolRejectsTask() throws Exception {
+        when(transactionService.deposit(any(DepositRequest.class)))
+                .thenThrow(new TaskRejectedException("Pool saturated"));
+
+        String body = """
+                {
+                  "transactionId": "TXN-503",
+                  "accountId": 10,
+                  "amount": 100.00
+                }
+                """;
+
+        mockMvc.perform(post("/api/transactions/deposit")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.status").value(503));
     }
 }

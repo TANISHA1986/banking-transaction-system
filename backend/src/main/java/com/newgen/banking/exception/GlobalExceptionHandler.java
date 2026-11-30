@@ -1,6 +1,7 @@
 package com.newgen.banking.exception;
 
 import com.newgen.banking.dto.ApiErrorResponse;
+import com.newgen.banking.executor.TaskRejectedException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,6 +31,8 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiErrorResponse> handleResourceNotFound(
             ResourceNotFoundException ex,
             HttpServletRequest request) {
+        log.warn("Resource not found on path={} errorCategory=RESOURCE_NOT_FOUND message={}",
+                request.getRequestURI(), ex.getMessage());
         return buildErrorResponse(HttpStatus.NOT_FOUND, ex.getMessage(), request, null);
     }
 
@@ -37,6 +40,8 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiErrorResponse> handleDuplicateResource(
             DuplicateResourceException ex,
             HttpServletRequest request) {
+        log.warn("Duplicate resource conflict on path={} errorCategory=DUPLICATE_RESOURCE message={}",
+                request.getRequestURI(), ex.getMessage());
         return buildErrorResponse(HttpStatus.CONFLICT, ex.getMessage(), request, null);
     }
 
@@ -44,6 +49,8 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiErrorResponse> handleInactiveAccount(
             InactiveAccountException ex,
             HttpServletRequest request) {
+        log.warn("Inactive account conflict on path={} errorCategory=INACTIVE_ACCOUNT message={}",
+                request.getRequestURI(), ex.getMessage());
         return buildErrorResponse(HttpStatus.CONFLICT, ex.getMessage(), request, null);
     }
 
@@ -51,14 +58,31 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiErrorResponse> handleInsufficientBalance(
             InsufficientBalanceException ex,
             HttpServletRequest request) {
+        log.warn("Insufficient balance rejected on path={} errorCategory=INSUFFICIENT_BALANCE",
+                request.getRequestURI());
         return buildErrorResponse(HttpStatus.UNPROCESSABLE_CONTENT, ex.getMessage(), request, null);
+    }
+
+    @ExceptionHandler(TaskRejectedException.class)
+    public ResponseEntity<ApiErrorResponse> handleTaskRejected(
+            TaskRejectedException ex,
+            HttpServletRequest request) {
+        log.warn("Thread pool saturated on path={} errorCategory=THREAD_POOL_SATURATED",
+                request.getRequestURI());
+        return buildErrorResponse(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "Transaction processor is currently overloaded; please retry",
+                request,
+                null
+        );
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ApiErrorResponse> handleDataIntegrityViolation(
             DataIntegrityViolationException ex,
             HttpServletRequest request) {
-        log.warn("Data integrity violation on path {}: {}", request.getRequestURI(), ex.getMostSpecificCause().getMessage());
+        log.warn("Data integrity violation on path={} errorCategory=DATA_INTEGRITY_VIOLATION cause={}",
+                request.getRequestURI(), ex.getMostSpecificCause().getMessage());
         return buildErrorResponse(
                 HttpStatus.CONFLICT,
                 "Request conflicts with existing data or database constraints",
@@ -71,6 +95,8 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiErrorResponse> handleIllegalArgument(
             IllegalArgumentException ex,
             HttpServletRequest request) {
+        log.warn("Invalid argument on path={} errorCategory=INVALID_ARGUMENT message={}",
+                request.getRequestURI(), ex.getMessage());
         return buildErrorResponse(HttpStatus.BAD_REQUEST, ex.getMessage(), request, null);
     }
 
@@ -82,6 +108,8 @@ public class GlobalExceptionHandler {
         for (FieldError fieldError : ex.getBindingResult().getFieldErrors()) {
             fieldErrors.putIfAbsent(fieldError.getField(), fieldError.getDefaultMessage());
         }
+        log.debug("Bean validation failed on path={} errorCategory=VALIDATION_ERROR fields={}",
+                request.getRequestURI(), fieldErrors.keySet());
         return buildErrorResponse(
                 HttpStatus.BAD_REQUEST,
                 "Request validation failed",
@@ -95,6 +123,8 @@ public class GlobalExceptionHandler {
             MethodArgumentTypeMismatchException ex,
             HttpServletRequest request) {
         String message = String.format("Invalid value '%s' for parameter '%s'", ex.getValue(), ex.getName());
+        log.debug("Parameter type mismatch on path={} errorCategory=TYPE_MISMATCH param={}",
+                request.getRequestURI(), ex.getName());
         return buildErrorResponse(HttpStatus.BAD_REQUEST, message, request, null);
     }
 
@@ -102,6 +132,7 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiErrorResponse> handleUnreadableMessage(
             HttpMessageNotReadableException ex,
             HttpServletRequest request) {
+        log.debug("Unreadable request body on path={} errorCategory=MALFORMED_JSON", request.getRequestURI());
         return buildErrorResponse(HttpStatus.BAD_REQUEST, "Malformed or unreadable JSON request body", request, null);
     }
 
@@ -109,7 +140,7 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiErrorResponse> handleUnexpectedException(
             Exception ex,
             HttpServletRequest request) {
-        log.error("Unhandled exception on path {}", request.getRequestURI(), ex);
+        log.error("Unhandled exception on path={} errorCategory=INTERNAL_ERROR", request.getRequestURI(), ex);
         return buildErrorResponse(
                 HttpStatus.INTERNAL_SERVER_ERROR,
                 "An unexpected internal error occurred",

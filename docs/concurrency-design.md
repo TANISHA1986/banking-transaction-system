@@ -74,12 +74,10 @@ surrounding transaction either commits or rolls back.
 // AccountRepository.java
 
 @Lock(LockModeType.PESSIMISTIC_WRITE)
-@EntityGraph(attributePaths = "customer")
 @Query("SELECT a FROM Account a WHERE a.id = :id")
 Optional<Account> findByIdForUpdate(@Param("id") Long id);
 
 @Lock(LockModeType.PESSIMISTIC_WRITE)
-@EntityGraph(attributePaths = "customer")
 @Query("SELECT a FROM Account a WHERE a.id IN :ids ORDER BY a.id ASC")
 List<Account> findByIdsForUpdate(@Param("ids") List<Long> ids);
 ```
@@ -174,7 +172,7 @@ The `TransactionConcurrencyTest` integration test class (runs against
 |---|---|---|
 | `concurrentDeposits_ShouldAllSucceedAndBalanceIsAccurate` | 10 | No lost updates on deposit |
 | `concurrentWithdrawals_ShouldNeverProduceNegativeBalance` | 5 | Balance never goes negative |
-| `mandatoryRaceCondition_ExactlyOneWithdrawalShouldSucceed` (×5) | 2 | Exactly 1 withdrawal wins under contention |
+| `mandatoryRaceCondition_ExactlyOneWithdrawalShouldSucceed` (×5) | 2 | Simultaneous ₹7,000 and ₹5,000 withdrawals on ₹10,000 balance: exactly 1 succeeds |
 | `concurrentDuplicateTransactionIds_ShouldAllowOnlyOne` | 3 | Only 1 duplicate ID accepted |
 | `oppositeDirectionTransfers_ShouldCompleteWithoutDeadlock` | 2 | No deadlock on A→B + B→A transfers |
 

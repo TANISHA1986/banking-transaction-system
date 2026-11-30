@@ -19,7 +19,7 @@ import com.newgen.banking.repository.AccountRepository;
 import com.newgen.banking.repository.BankTransactionRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.dao.DataIntegrityViolationException;
+import org.slf4j.MDC;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -93,34 +93,40 @@ public class TransactionService {
         String transactionId = resolveUniqueTransactionId(request.transactionId());
         String description = normalizeDescription(request.description());
 
-        // ── 1. Lock the destination account row (SELECT … FOR UPDATE) ──────
-        Account destination = accountRepository.findByIdForUpdate(request.accountId())
-                .orElseGet(() -> {
-                    recorder.recordFailure(transactionId, TransactionType.DEPOSIT, amount,
-                            null, null, TransactionStatus.REJECTED, description,
-                            "ACCOUNT_NOT_FOUND", "Account not found with ID: " + request.accountId(),
-                            startNanos);
-                    throw new AccountNotFoundException("Account not found with ID: " + request.accountId());
-                });
+        putMdc(transactionId, "DEPOSIT", String.valueOf(request.accountId()));
+        try {
+            // ── 1. Lock the destination account row (SELECT … FOR UPDATE) ──────
+            log.debug("Acquiring pessimistic lock for DEPOSIT accountId={}", request.accountId());
+            Account destination = accountRepository.findByIdForUpdate(request.accountId())
+                    .orElseGet(() -> {
+                        recorder.recordFailure(transactionId, TransactionType.DEPOSIT, amount,
+                                null, null, TransactionStatus.REJECTED, description,
+                                "ACCOUNT_NOT_FOUND", "Account not found with ID: " + request.accountId(),
+                                startNanos);
+                        throw new AccountNotFoundException("Account not found with ID: " + request.accountId());
+                    });
 
-        // ── 2. Validate active status ──────────────────────────────────────
-        if (destination.getStatus() != AccountStatus.ACTIVE) {
-            String reason = buildInactiveReason(destination);
-            recorder.recordFailure(transactionId, TransactionType.DEPOSIT, amount,
-                    null, destination, TransactionStatus.REJECTED, description,
-                    "INACTIVE_ACCOUNT", reason, startNanos);
-            throw new InactiveAccountException(reason);
+            // ── 2. Validate active status ──────────────────────────────────────
+            if (destination.getStatus() != AccountStatus.ACTIVE) {
+                String reason = buildInactiveReason(destination);
+                recorder.recordFailure(transactionId, TransactionType.DEPOSIT, amount,
+                        null, destination, TransactionStatus.REJECTED, description,
+                        "INACTIVE_ACCOUNT", reason, startNanos);
+                throw new InactiveAccountException(reason);
+            }
+
+            // ── 3. Mutate balance and save ─────────────────────────────────────
+            destination.setBalance(destination.getBalance().add(amount));
+            accountRepository.save(destination);
+
+            // ── 4. Record success (REQUIRES_NEW — commits now, inside outer tx) ─
+            BankTransaction savedTx = recorder.recordSuccess(transactionId, TransactionType.DEPOSIT,
+                    amount, null, destination, description, startNanos,
+                    "Deposited " + amount + " into account " + destination.getAccountNumber());
+            return TransactionResponse.from(savedTx);
+        } finally {
+            clearMdc();
         }
-
-        // ── 3. Mutate balance and save ─────────────────────────────────────
-        destination.setBalance(destination.getBalance().add(amount));
-        accountRepository.save(destination);
-
-        // ── 4. Record success (REQUIRES_NEW — commits now, inside outer tx) ─
-        BankTransaction savedTx = recorder.recordSuccess(transactionId, TransactionType.DEPOSIT,
-                amount, null, destination, description, startNanos,
-                "Deposited " + amount + " into account " + destination.getAccountNumber());
-        return TransactionResponse.from(savedTx);
     }
 
     // ── Withdrawal ───────────────────────────────────────────────────────────
@@ -140,43 +146,49 @@ public class TransactionService {
         String transactionId = resolveUniqueTransactionId(request.transactionId());
         String description = normalizeDescription(request.description());
 
-        // ── 1. Lock the source account row (SELECT … FOR UPDATE) ───────────
-        Account source = accountRepository.findByIdForUpdate(request.accountId())
-                .orElseGet(() -> {
-                    recorder.recordFailure(transactionId, TransactionType.WITHDRAWAL, amount,
-                            null, null, TransactionStatus.REJECTED, description,
-                            "ACCOUNT_NOT_FOUND", "Account not found with ID: " + request.accountId(),
-                            startNanos);
-                    throw new AccountNotFoundException("Account not found with ID: " + request.accountId());
-                });
+        putMdc(transactionId, "WITHDRAWAL", String.valueOf(request.accountId()));
+        try {
+            // ── 1. Lock the source account row (SELECT … FOR UPDATE) ───────────
+            log.debug("Acquiring pessimistic lock for WITHDRAWAL accountId={}", request.accountId());
+            Account source = accountRepository.findByIdForUpdate(request.accountId())
+                    .orElseGet(() -> {
+                        recorder.recordFailure(transactionId, TransactionType.WITHDRAWAL, amount,
+                                null, null, TransactionStatus.REJECTED, description,
+                                "ACCOUNT_NOT_FOUND", "Account not found with ID: " + request.accountId(),
+                                startNanos);
+                        throw new AccountNotFoundException("Account not found with ID: " + request.accountId());
+                    });
 
-        // ── 2. Validate active status ──────────────────────────────────────
-        if (source.getStatus() != AccountStatus.ACTIVE) {
-            String reason = buildInactiveReason(source);
-            recorder.recordFailure(transactionId, TransactionType.WITHDRAWAL, amount,
-                    source, null, TransactionStatus.REJECTED, description,
-                    "INACTIVE_ACCOUNT", reason, startNanos);
-            throw new InactiveAccountException(reason);
+            // ── 2. Validate active status ──────────────────────────────────────
+            if (source.getStatus() != AccountStatus.ACTIVE) {
+                String reason = buildInactiveReason(source);
+                recorder.recordFailure(transactionId, TransactionType.WITHDRAWAL, amount,
+                        source, null, TransactionStatus.REJECTED, description,
+                        "INACTIVE_ACCOUNT", reason, startNanos);
+                throw new InactiveAccountException(reason);
+            }
+
+            // ── 3. Validate balance (read is now inside the lock — no phantom) ─
+            if (source.getBalance().compareTo(amount) < 0) {
+                String reason = buildInsufficientReason(source, amount);
+                recorder.recordFailure(transactionId, TransactionType.WITHDRAWAL, amount,
+                        source, null, TransactionStatus.FAILED, description,
+                        "INSUFFICIENT_BALANCE", reason, startNanos);
+                throw new InsufficientBalanceException(reason);
+            }
+
+            // ── 4. Mutate balance and save ─────────────────────────────────────
+            source.setBalance(source.getBalance().subtract(amount));
+            accountRepository.save(source);
+
+            // ── 5. Record success ──────────────────────────────────────────────
+            BankTransaction savedTx = recorder.recordSuccess(transactionId, TransactionType.WITHDRAWAL,
+                    amount, source, null, description, startNanos,
+                    "Withdrew " + amount + " from account " + source.getAccountNumber());
+            return TransactionResponse.from(savedTx);
+        } finally {
+            clearMdc();
         }
-
-        // ── 3. Validate balance (read is now inside the lock — no phantom) ─
-        if (source.getBalance().compareTo(amount) < 0) {
-            String reason = buildInsufficientReason(source, amount);
-            recorder.recordFailure(transactionId, TransactionType.WITHDRAWAL, amount,
-                    source, null, TransactionStatus.FAILED, description,
-                    "INSUFFICIENT_BALANCE", reason, startNanos);
-            throw new InsufficientBalanceException(reason);
-        }
-
-        // ── 4. Mutate balance and save ─────────────────────────────────────
-        source.setBalance(source.getBalance().subtract(amount));
-        accountRepository.save(source);
-
-        // ── 5. Record success ──────────────────────────────────────────────
-        BankTransaction savedTx = recorder.recordSuccess(transactionId, TransactionType.WITHDRAWAL,
-                amount, source, null, description, startNanos,
-                "Withdrew " + amount + " from account " + source.getAccountNumber());
-        return TransactionResponse.from(savedTx);
     }
 
     // ── Transfer ─────────────────────────────────────────────────────────────
@@ -205,72 +217,78 @@ public class TransactionService {
         String transactionId = resolveUniqueTransactionId(request.transactionId());
         String description = normalizeDescription(request.description());
 
-        // ── 1. Lock BOTH account rows in ascending ID order (deadlock-safe) ─
-        List<Long> orderedIds = new ArrayList<>(List.of(
-                Math.min(request.sourceAccountId(), request.destinationAccountId()),
-                Math.max(request.sourceAccountId(), request.destinationAccountId())
-        ));
-        List<Account> lockedAccounts = accountRepository.findByIdsForUpdate(orderedIds);
+        putMdc(transactionId, "TRANSFER", request.sourceAccountId() + "->" + request.destinationAccountId());
+        try {
+            // ── 1. Lock BOTH account rows in ascending ID order (deadlock-safe) ─
+            List<Long> orderedIds = new ArrayList<>(List.of(
+                    Math.min(request.sourceAccountId(), request.destinationAccountId()),
+                    Math.max(request.sourceAccountId(), request.destinationAccountId())
+            ));
+            log.debug("Acquiring ordered pessimistic locks for TRANSFER orderedIds={}", orderedIds);
+            List<Account> lockedAccounts = accountRepository.findByIdsForUpdate(orderedIds);
 
-        Account source = lockedAccounts.stream()
-                .filter(a -> a.getId().equals(request.sourceAccountId()))
-                .findFirst()
-                .orElseGet(() -> {
-                    recorder.recordFailure(transactionId, TransactionType.TRANSFER, amount,
-                            null, null, TransactionStatus.REJECTED, description,
-                            "ACCOUNT_NOT_FOUND", "Source account not found with ID: " + request.sourceAccountId(),
-                            startNanos);
-                    throw new AccountNotFoundException("Source account not found with ID: " + request.sourceAccountId());
-                });
+            Account source = lockedAccounts.stream()
+                    .filter(a -> a.getId().equals(request.sourceAccountId()))
+                    .findFirst()
+                    .orElseGet(() -> {
+                        recorder.recordFailure(transactionId, TransactionType.TRANSFER, amount,
+                                null, null, TransactionStatus.REJECTED, description,
+                                "ACCOUNT_NOT_FOUND", "Source account not found with ID: " + request.sourceAccountId(),
+                                startNanos);
+                        throw new AccountNotFoundException("Source account not found with ID: " + request.sourceAccountId());
+                    });
 
-        Account destination = lockedAccounts.stream()
-                .filter(a -> a.getId().equals(request.destinationAccountId()))
-                .findFirst()
-                .orElseGet(() -> {
-                    recorder.recordFailure(transactionId, TransactionType.TRANSFER, amount,
-                            source, null, TransactionStatus.REJECTED, description,
-                            "ACCOUNT_NOT_FOUND", "Destination account not found with ID: " + request.destinationAccountId(),
-                            startNanos);
-                    throw new AccountNotFoundException("Destination account not found with ID: " + request.destinationAccountId());
-                });
+            Account destination = lockedAccounts.stream()
+                    .filter(a -> a.getId().equals(request.destinationAccountId()))
+                    .findFirst()
+                    .orElseGet(() -> {
+                        recorder.recordFailure(transactionId, TransactionType.TRANSFER, amount,
+                                source, null, TransactionStatus.REJECTED, description,
+                                "ACCOUNT_NOT_FOUND", "Destination account not found with ID: " + request.destinationAccountId(),
+                                startNanos);
+                        throw new AccountNotFoundException("Destination account not found with ID: " + request.destinationAccountId());
+                    });
 
-        // ── 2. Validate active status of both accounts ─────────────────────
-        if (source.getStatus() != AccountStatus.ACTIVE) {
-            String reason = buildInactiveReason(source);
-            recorder.recordFailure(transactionId, TransactionType.TRANSFER, amount,
-                    source, destination, TransactionStatus.REJECTED, description,
-                    "INACTIVE_ACCOUNT", reason, startNanos);
-            throw new InactiveAccountException(reason);
+            // ── 2. Validate active status of both accounts ─────────────────────
+            if (source.getStatus() != AccountStatus.ACTIVE) {
+                String reason = buildInactiveReason(source);
+                recorder.recordFailure(transactionId, TransactionType.TRANSFER, amount,
+                        source, destination, TransactionStatus.REJECTED, description,
+                        "INACTIVE_ACCOUNT", reason, startNanos);
+                throw new InactiveAccountException(reason);
+            }
+            if (destination.getStatus() != AccountStatus.ACTIVE) {
+                String reason = buildInactiveReason(destination);
+                recorder.recordFailure(transactionId, TransactionType.TRANSFER, amount,
+                        source, destination, TransactionStatus.REJECTED, description,
+                        "INACTIVE_ACCOUNT", reason, startNanos);
+                throw new InactiveAccountException(reason);
+            }
+
+            // ── 3. Validate balance (locked read — always consistent) ──────────
+            if (source.getBalance().compareTo(amount) < 0) {
+                String reason = buildInsufficientReason(source, amount);
+                recorder.recordFailure(transactionId, TransactionType.TRANSFER, amount,
+                        source, destination, TransactionStatus.FAILED, description,
+                        "INSUFFICIENT_BALANCE", reason, startNanos);
+                throw new InsufficientBalanceException(reason);
+            }
+
+            // ── 4. Mutate balances and save both rows ──────────────────────────
+            source.setBalance(source.getBalance().subtract(amount));
+            destination.setBalance(destination.getBalance().add(amount));
+            accountRepository.save(source);
+            accountRepository.save(destination);
+
+            // ── 5. Record success ──────────────────────────────────────────────
+            BankTransaction savedTx = recorder.recordSuccess(transactionId, TransactionType.TRANSFER,
+                    amount, source, destination, description, startNanos,
+                    "Transferred " + amount + " from " + source.getAccountNumber()
+                            + " to " + destination.getAccountNumber());
+            return TransactionResponse.from(savedTx);
+        } finally {
+            clearMdc();
         }
-        if (destination.getStatus() != AccountStatus.ACTIVE) {
-            String reason = buildInactiveReason(destination);
-            recorder.recordFailure(transactionId, TransactionType.TRANSFER, amount,
-                    source, destination, TransactionStatus.REJECTED, description,
-                    "INACTIVE_ACCOUNT", reason, startNanos);
-            throw new InactiveAccountException(reason);
-        }
-
-        // ── 3. Validate balance (locked read — always consistent) ──────────
-        if (source.getBalance().compareTo(amount) < 0) {
-            String reason = buildInsufficientReason(source, amount);
-            recorder.recordFailure(transactionId, TransactionType.TRANSFER, amount,
-                    source, destination, TransactionStatus.FAILED, description,
-                    "INSUFFICIENT_BALANCE", reason, startNanos);
-            throw new InsufficientBalanceException(reason);
-        }
-
-        // ── 4. Mutate balances and save both rows ──────────────────────────
-        source.setBalance(source.getBalance().subtract(amount));
-        destination.setBalance(destination.getBalance().add(amount));
-        accountRepository.save(source);
-        accountRepository.save(destination);
-
-        // ── 5. Record success ──────────────────────────────────────────────
-        BankTransaction savedTx = recorder.recordSuccess(transactionId, TransactionType.TRANSFER,
-                amount, source, destination, description, startNanos,
-                "Transferred " + amount + " from " + source.getAccountNumber()
-                        + " to " + destination.getAccountNumber());
-        return TransactionResponse.from(savedTx);
     }
 
     // ── Query operations ─────────────────────────────────────────────────────
@@ -346,25 +364,23 @@ public class TransactionService {
         }
         // Fast-path check (not atomic — the DB unique constraint is the real guard)
         if (bankTransactionRepository.existsByTransactionId(transactionId)) {
+            log.warn("txId={} result=REJECTED errorCategory=DUPLICATE_TRANSACTION", transactionId);
             throw new DuplicateTransactionException(
                     "Duplicate transaction request rejected for transactionId: " + transactionId);
         }
         return transactionId;
     }
 
-    /**
-     * Wraps a {@link DataIntegrityViolationException} raised by the DB unique
-     * constraint on {@code transaction_id} into a {@link DuplicateTransactionException}.
-     * Call this around any {@code bankTransactionRepository.save()} that could race.
-     */
-    static BankTransaction saveOrThrowDuplicate(
-            BankTransactionRepository repo, BankTransaction tx) {
-        try {
-            return repo.save(tx);
-        } catch (DataIntegrityViolationException ex) {
-            throw new DuplicateTransactionException(
-                    "Duplicate transaction request rejected for transactionId: " + tx.getTransactionId(), ex);
-        }
+    private static void putMdc(String txId, String op, String acct) {
+        MDC.put("txId", txId);
+        MDC.put("op", op);
+        MDC.put("acct", acct);
+    }
+
+    private static void clearMdc() {
+        MDC.remove("txId");
+        MDC.remove("op");
+        MDC.remove("acct");
     }
 
     private BigDecimal validateAndNormalizeAmount(BigDecimal rawAmount) {

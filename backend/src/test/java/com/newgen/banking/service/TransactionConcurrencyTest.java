@@ -143,22 +143,23 @@ class TransactionConcurrencyTest {
                 "Accounting mismatch. success=" + successCount.get() + " finalBalance=" + finalBalance);
     }
 
-    // ── Test 3: Withdrawal race (repeated) — balance never negative ─────────
+    // ── Test 3: Mandatory ₹10,000 withdrawal race (₹7,000 vs ₹5,000) ──────────
 
     @RepeatedTest(5)
-    @DisplayName("Two threads each trying to withdraw most of the balance: exactly 1 succeeds")
+    @DisplayName("Mandatory ₹10,000 scenario: simultaneous ₹7,000 and ₹5,000 withdrawals never both succeed")
     void mandatoryRaceCondition_ExactlyOneWithdrawalShouldSucceed() throws Exception {
         // Arrange
         Long accountId = createAccountWithBalance("10000.00");
         AtomicInteger successCount = new AtomicInteger(0);
         AtomicInteger failCount = new AtomicInteger(0);
+        BigDecimal[] amounts = { new BigDecimal("7000.00"), new BigDecimal("5000.00") };
 
-        // Act — two large withdrawals simultaneously
+        // Act — ₹7,000 and ₹5,000 withdrawals fired simultaneously
         runConcurrently(2, (i) -> {
+            BigDecimal amount = amounts[i];
             try {
                 transactionService.withdraw(
-                        new WithdrawalRequest(null, accountId,
-                                new BigDecimal("7000.00"), "race withdrawal " + i));
+                        new WithdrawalRequest(null, accountId, amount, "race withdrawal " + amount));
                 successCount.incrementAndGet();
             } catch (InsufficientBalanceException ignored) {
                 failCount.incrementAndGet();
@@ -171,8 +172,10 @@ class TransactionConcurrencyTest {
         assertEquals(1, failCount.get(), "Exactly one withdrawal should fail");
         assertTrue(finalBalance.compareTo(BigDecimal.ZERO) >= 0,
                 "Balance must not go negative. Got: " + finalBalance);
-        assertEquals(0, new BigDecimal("3000.00").compareTo(finalBalance),
-                "Final balance should be 10000 - 7000 = 3000.00. Got: " + finalBalance);
+        boolean validRemainingBalance = new BigDecimal("3000.00").compareTo(finalBalance) == 0
+                || new BigDecimal("5000.00").compareTo(finalBalance) == 0;
+        assertTrue(validRemainingBalance,
+                "Final balance must be 3000.00 (7000 won) or 5000.00 (5000 won). Got: " + finalBalance);
     }
 
     // ── Test 4: Duplicate transaction IDs — only one accepted ───────────────

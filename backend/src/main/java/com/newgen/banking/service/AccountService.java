@@ -11,6 +11,8 @@ import com.newgen.banking.exception.CustomerNotFoundException;
 import com.newgen.banking.exception.DuplicateResourceException;
 import com.newgen.banking.repository.AccountRepository;
 import com.newgen.banking.repository.CustomerRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -30,6 +32,7 @@ import java.util.Set;
 @Service
 public class AccountService {
 
+    private static final Logger log = LoggerFactory.getLogger(AccountService.class);
     private static final String ACCOUNT_NUMBER_PREFIX = "NG";
     private static final int MAX_SEQUENCE_ATTEMPTS = 5;
     private static final int MAX_PAGE_SIZE = 100;
@@ -71,12 +74,15 @@ public class AccountService {
         account.setStatus(AccountStatus.ACTIVE);
 
         Account savedAccount = accountRepository.save(account);
+        log.info("op=CREATE_ACCOUNT accountId={} accountNumber={} customerId={} accountType={} result=SUCCESS",
+                savedAccount.getId(), savedAccount.getAccountNumber(), customer.getId(), savedAccount.getAccountType());
         return AccountResponse.from(savedAccount);
     }
 
     @Transactional(readOnly = true)
     public AccountResponse getAccountById(Long id) {
         validatePositiveId(id, "Account ID");
+        log.debug("op=GET_ACCOUNT accountId={}", id);
         Account account = accountRepository.findWithCustomerById(id)
                 .orElseThrow(() -> new AccountNotFoundException("Account not found with ID: " + id));
         return AccountResponse.from(account);

@@ -1,407 +1,225 @@
 # Multi-Threaded Banking Transaction Processing System
 
-[![Build Status](https://img.shields.io/badge/Build-SUCCESS-brightgreen.svg)]()
-[![Java Version](https://img.shields.io/badge/Java-17%20%7C%2021-orange.svg)]()
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.0-brightgreen.svg)]()
-[![Database](https://img.shields.io/badge/PostgreSQL-15%2B%20%7C%2017-blue.svg)]()
-[![Test Suite](https://img.shields.io/badge/Tests-83%20Passed%20%7C%200%20Failed-success.svg)]()
+## 1. Architecture Overview
 
-A high-throughput, concurrent banking transaction processing engine designed to guarantee ACID transactions, eliminate race conditions, prevent deadlocks, enforce strict financial consistency, and deliver scalable asynchronous batch execution.
+This project is a Java 17+, Spring Boot 4.2.0, Spring Data JPA, and PostgreSQL banking transaction processing system designed to handle concurrent deposits, withdrawals, fund transfers, batch execution, idempotency, durable audit/failure tracking, and SQL reporting without lost updates, deadlocks, or negative balances.
 
----
-
-## 1. Project Title & Professional Introduction
-
-The **Multi-Threaded Banking Transaction Processing System** is an enterprise-grade backend service developed for the Newgen Technical Evaluation. Built with **Spring Boot 4.2**, **Java 17**, and **PostgreSQL**, the system manages customers and accounts while processing deposits, cash withdrawals, and fund transfers concurrently. It features pessimistic row-level locking (`SELECT ... FOR UPDATE`), deterministic deadlock-prevention algorithms, application and database-level idempotency, and a custom bounded `ThreadPoolExecutor` capable of processing 50,000+ simulated transactions.
-
----
-
-## 2. Business Problem & Project Objectives
-
-### 2.1 The Problem
-In financial systems, concurrent transactions targeting the same account lead to catastrophic anomalies without robust synchronization:
-- **Lost Updates:** Concurrent deposits overwrite each other, causing discrepancies between account balances and transaction histories.
-- **Simultaneous Overdrafts:** Two concurrent withdrawals (e.g. ₹7,000 and ₹5,000 from an account holding ₹10,000) pass separate balance checks simultaneously, driving the balance negative.
-- **Deadlocks:** Cross-account transfers (Account A $\to$ B and B $\to$ A) lock accounts in opposite orders, triggering circular-wait deadlocks.
-- **Unbounded Queue Heap Exhaustion:** Unchecked thread pools consume infinite memory during load spikes, leading to OutOfMemoryErrors and system crashes.
-
-### 2.2 Project Objectives
-1. Guarantee absolute financial precision with Java `BigDecimal` and PostgreSQL `NUMERIC(19, 2)`.
-2. Enforce ACID boundaries so that balance updates, transaction records, and audit logs commit atomically.
-3. Prevent simultaneous overdrafts and ensure account balances **never** become negative (`balance >= 0`).
-4. Prevent transfer deadlocks using a deterministic primary key sorting strategy.
-5. Provide fail-fast idempotency to prevent duplicate charges on client retries.
-6. Provide a bounded thread pool with back-pressure handling for concurrent batches of up to 1,000 items.
-7. Scale to process 50,000+ simulated transactions in controlled batches with verified balance consistency.
-8. Provide comprehensive PostgreSQL reporting queries and query plan optimization analyses.
-
----
-
-## 3. Core Features
-
-- **Customer Management:** Customer registration, unique email constraints, and paginated searches.
-- **Account Management:** Auto-generated account numbers (`account_number_seq` prefixed with `NG`), lifecycle status handling (`ACTIVE`, `INACTIVE`, `FROZEN`), and balance queries.
-- **Core Banking Operations:**
-  - `POST /api/transactions/deposit` — Credited under exclusive pessimistic write lock.
-  - `POST /api/transactions/withdraw` — Debited under exclusive pessimistic write lock; prevents overdrafts.
-  - `POST /api/transactions/transfer` — Deadlock-safe atomic transfer between distinct accounts.
-- **Concurrent Batch Processing:**
-  - `POST /api/transactions/batch` — Submits up to 1,000 transactions concurrently via worker threads; returns TPS and per-item results.
-- **Two-Tier Idempotency:** Fast in-memory/repository check + database unique constraint on `transaction_id`.
-- **Durable Failure Persistence:** Failed/rejected transactions persist categorized failure reasons (`Propagation.REQUIRES_NEW`) even when the outer transaction rolls back.
-- **Auditing & Traceability:** Immutable audit trail capturing worker thread names, timestamps, and durations.
-
----
-
-## 4. Technology Stack
-
-- **Core Language:** Java 17 / 21
-- **Framework:** Spring Boot 4.2.0 (Spring MVC, Spring Data JPA, Spring Validation, Actuator)
-- **Database:** PostgreSQL (v15+ / v17)
-- **Connection Pool:** HikariCP (`maximum-pool-size = 30`, `minimum-idle = 10`)
-- **Build & Dependency Management:** Apache Maven 3.9+ via Maven Wrapper (`mvnw` / `mvnw.cmd`)
-- **Testing:** JUnit 5, Mockito, Spring WebMVC Test, Spring Data JPA Test
-- **Logging:** SLF4J with Logback
-
----
-
-## 5. System Architecture
-
-The application adopts a clean, layered architecture separating HTTP routing, business logic, asynchronous concurrency execution, and ACID database persistence.
-
-Full architectural details, sequence diagrams, and lifecycle flows are documented in [docs/diagrams/system-architecture.md](docs/diagrams/system-architecture.md).
-
-```mermaid
-flowchart TD
-    Client["REST Clients / Batch Ingestion"] --> Controller["REST Controllers & Validation"]
-    Controller --> Service["TransactionService & BatchTransactionService"]
-    Service --> Pool["TransactionThreadPoolExecutor<br/>(Bounded Queue: 500)"]
-    Pool --> Workers["Worker Threads (txn-worker-1 ... 20)"]
-    Workers --> Locking["Pessimistic Row Locking<br/>(SELECT ... FOR UPDATE)"]
-    Locking --> DB[("PostgreSQL Database<br/>ACID Storage")]
-    Service --> RecService["TransactionRecordingService<br/>(REQUIRED for Success / REQUIRES_NEW for Failure)"]
-    RecService --> DB
+```text
+HTTP Client
+   │
+   ▼
+REST Controllers (CustomerController, AccountController, TransactionController, HealthController)
+   │  @Valid DTOs + GlobalExceptionHandler
+   ▼
+Service Layer
+   ├── CustomerService / AccountService
+   ├── BatchTransactionService ──► TransactionThreadPoolExecutor (bounded LinkedBlockingQueue, named workers, SmartLifecycle)
+   └── TransactionService (@Transactional)
+         ├── Pessimistic write locking (SELECT ... FOR UPDATE; ascending ID lock order for transfers)
+         ├── Idempotency (existsByTransactionId + DB UNIQUE constraint)
+         └── TransactionRecordingService (REQUIRES_NEW for durable failure & audit persistence)
+   │
+   ▼
+PostgreSQL (customers, accounts, bank_transactions, transaction_audits, failed_transactions)
 ```
 
----
-
-## 6. Database Design & ER Diagram
-
-The database utilizes five normalized tables in PostgreSQL. All monetary columns are typed as `NUMERIC(19, 2)`.
-
-Full table specifications, constraint catalogs, and relationship diagrams are documented in [docs/diagrams/entity-relationship.md](docs/diagrams/entity-relationship.md).
-
-```mermaid
-erDiagram
-    CUSTOMERS ||--o{ ACCOUNTS : "1 : N (owns)"
-    ACCOUNTS ||--o{ BANK_TRANSACTIONS : "1 : N (source)"
-    ACCOUNTS ||--o{ BANK_TRANSACTIONS : "1 : N (destination)"
-    BANK_TRANSACTIONS ||--o{ TRANSACTION_AUDITS : "1 : N (audits)"
-    BANK_TRANSACTIONS ||--o| FAILED_TRANSACTIONS : "1 : 0..1 (failures)"
-```
+Detailed design documents:
+- Architecture: [docs/architecture.md](docs/architecture.md)
+- Database Design: [docs/database-design.md](docs/database-design.md)
+- Concurrency Design: [docs/concurrency-design.md](docs/concurrency-design.md)
+- Thread Pool & Batch Design: [docs/thread-pool-design.md](docs/thread-pool-design.md)
+- Testing Strategy: [docs/testing-strategy.md](docs/testing-strategy.md)
+- SQL Performance Analysis: [docs/sql-performance-analysis.md](docs/sql-performance-analysis.md)
+- Completion Checklist: [docs/assignment-completion-checklist.md](docs/assignment-completion-checklist.md)
 
 ---
 
-## 7. API Documentation Summary
+## 2. Configure PostgreSQL
 
-A complete, field-level API specification with request/response schemas, validation rules, and error codes is available in [docs/api-documentation.md](docs/api-documentation.md).
-
-| Method | Endpoint | Description | Status Codes |
-|---|---|---|:---:|
-| `GET` | `/api/v1/health` | Service health status check | `200` |
-| `POST` | `/api/customers` | Register a new customer | `201, 400, 409` |
-| `GET` | `/api/customers` | List all customers | `200` |
-| `GET` | `/api/customers/paged` | Paginated and sorted customer list | `200, 400` |
-| `GET` | `/api/customers/{id}` | Retrieve customer by ID | `200, 404` |
-| `POST` | `/api/accounts` | Open savings or current account | `201, 400, 404` |
-| `GET` | `/api/accounts/{id}` | Retrieve account details | `200, 404` |
-| `GET` | `/api/accounts/customer/{id}` | Retrieve accounts for customer | `200, 404` |
-| `POST` | `/api/transactions/deposit` | Deposit funds with row lock | `201, 400, 404, 409` |
-| `POST` | `/api/transactions/withdraw` | Withdraw funds with overdraft check | `201, 400, 404, 409, 422` |
-| `POST` | `/api/transactions/transfer` | Deadlock-safe fund transfer | `201, 400, 404, 409, 422` |
-| `POST` | `/api/transactions/batch` | Concurrent batch execution (up to 1,000) | `200, 400` |
-| `GET` | `/api/transactions/{txnId}` | Get transaction details by ID | `200, 404` |
-| `GET` | `/api/transactions/account/{id}` | Paginated account transaction history | `200, 404` |
+1. Install and start PostgreSQL locally on port `5432`.
+2. Ensure `psql` is available on your `PATH` (for example, `C:\Program Files\PostgreSQL\16\bin`).
 
 ---
 
-## 8. Project Directory Structure
+## 3. Configure Environment Variables Securely
 
-```
-banking-transaction-system/
-├── backend/
-│   ├── src/
-│   │   ├── main/java/com/newgen/banking/
-│   │   │   ├── controller/         # REST Controllers
-│   │   │   ├── dto/                # Request & Response records
-│   │   │   ├── entity/             # JPA Entities
-│   │   │   ├── exception/          # Custom exceptions & GlobalExceptionHandler
-│   │   │   ├── executor/           # TransactionThreadPoolExecutor & Properties
-│   │   │   ├── repository/         # Spring Data JPA Repositories
-│   │   │   └── service/            # Core business & recording services
-│   │   ├── main/resources/
-│   │   │   └── application.properties       # Main configuration (banking_db)
-│   │   └── test/
-│   │       ├── java/com/newgen/banking/
-│   │       │   ├── controller/     # MockMvc web slice tests
-│   │       │   ├── executor/       # Thread pool unit tests
-│   │       │   └── service/        # Service tests, Concurrency tests, Benchmarks
-│   │       └── resources/
-│   │           └── application-test.properties  # Isolated test config (banking_test_db)
-│   ├── pom.xml                     # Maven project descriptor
-│   └── mvnw / mvnw.cmd             # Maven Wrapper scripts
-├── database/
-│   ├── ddl/                        # Schema creation scripts (001, 002, 003, 004)
-│   ├── reports/                    # Required SQL reports (01 to 05)
-│   └── seed/                       # Sample demonstration seed data
-└── docs/
-    ├── diagrams/                   # System architecture & ER diagrams
-    ├── api-documentation.md        # Complete REST API specification
-    ├── concurrency-and-locking-design.md # Locking & deadlock prevention
-    ├── idempotency-design.md       # Duplicate transaction protection
-    ├── sample-structured-logs.md   # Production logging samples
-    ├── sql-performance-analysis.md # Query plans & index justifications
-    ├── testing-strategy.md         # Full testing methodology
-    ├── thread-pool-design.md       # Bounded executor architecture
-    └── transaction-management-design.md # ACID boundaries & propagation
-```
-
----
-
-## 9. Prerequisites & Installation
-
-- **Java Development Kit (JDK):** Version 17 or higher (`java -version`)
-- **PostgreSQL Database Server:** Version 15 or higher (`psql --version`)
-- **Terminal:** Windows PowerShell or Bash
-
-Verify Java:
-```powershell
-java -version
-```
-
----
-
-## 10. PostgreSQL Database Setup
-
-Connect to PostgreSQL and create the production and test databases:
-
-```sql
-CREATE DATABASE banking_db;
-CREATE DATABASE banking_test_db;
-```
-
----
-
-## 11. Environment Variable Configuration
-
-Database credentials are read from environment variables and must **never** be hardcoded:
+Credentials are never hardcoded in `application.properties` or `application-test.properties`. Set them in your Windows PowerShell session before running the application or integration tests:
 
 ```powershell
-# Windows PowerShell
-$env:DB_USERNAME="postgres"
-$env:DB_PASSWORD="your_postgres_password"
-$env:TEST_DB_USERNAME="postgres"
-$env:TEST_DB_PASSWORD="your_postgres_password"
-$env:PGPASSWORD="your_postgres_password"
+$env:DB_USERNAME = "postgres"
+$env:DB_PASSWORD = "your_postgres_password"
+$env:TEST_DB_USERNAME = "postgres"
+$env:TEST_DB_PASSWORD = "your_postgres_password"
 ```
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `DB_USERNAME` | No | `postgres` | Main database (`banking_db`) username |
+| `DB_PASSWORD` | Yes | — | Main database (`banking_db`) password |
+| `TEST_DB_USERNAME` | No | `postgres` | Isolated test database (`banking_test_db`) username |
+| `TEST_DB_PASSWORD` | Yes | — | Isolated test database (`banking_test_db`) password |
 
 ---
 
-## 12. DDL Execution
+## 4. Create the Databases and Apply DDL
 
-Apply the schema scripts to the database:
+Create both the main database (`banking_db`) and the isolated test database (`banking_test_db`), then apply the DDL scripts in order:
 
 ```powershell
-cd banking-transaction-system
+$env:PGPASSWORD = "your_postgres_password"
 
-# Apply to banking_db
+psql -U postgres -c "CREATE DATABASE banking_db;"
+psql -U postgres -c "CREATE DATABASE banking_test_db;"
+
 psql -U postgres -d banking_db -f database/ddl/001_create_customers.sql
 psql -U postgres -d banking_db -f database/ddl/002_create_accounts.sql
 psql -U postgres -d banking_db -f database/ddl/003_create_transactions.sql
+
+# Optional performance indexes (justified in docs/sql-performance-analysis.md)
 psql -U postgres -d banking_db -f database/ddl/004_performance_indexes.sql
+```
 
-# Apply to banking_test_db
-psql -U postgres -d banking_test_db -f database/ddl/001_create_customers.sql
-psql -U postgres -d banking_test_db -f database/ddl/002_create_accounts.sql
-psql -U postgres -d banking_test_db -f database/ddl/003_create_transactions.sql
-psql -U postgres -d banking_test_db -f database/ddl/004_performance_indexes.sql
+> `spring.jpa.hibernate.ddl-auto` is `none` in `application.properties` and `validate` in `application-test.properties`.
+
+---
+
+## 5. Load Seed Data
+
+Load the idempotent sample dataset (`6` customers, `8` accounts including `ACTIVE`/`INACTIVE`/`FROZEN`, `24` multi-day transactions, audit entries, and failure rows):
+
+```powershell
+psql -U postgres -d banking_db -f database/seed/seed_data.sql
 ```
 
 ---
 
-## 13. Seed Data Execution
+## 6. Run the Spring Boot Application
 
-Populate sample customers, accounts, and transactions for demonstration and SQL reporting:
-
-```powershell
-psql -U postgres -d banking_test_db -f database/seed/seed_data.sql
-```
-
----
-
-## 14. Application Startup
-
-Run the backend application using the Maven Wrapper:
+From `banking-transaction-system/backend`:
 
 ```powershell
-cd backend
+cd banking-transaction-system\backend
 .\mvnw.cmd spring-boot:run
 ```
-The server starts on `http://localhost:8080`. Verify health:
+
+If using a local Maven installation and explicit JDK path on Windows PowerShell:
+
 ```powershell
-Invoke-RestMethod -Uri http://localhost:8080/api/v1/health
+$env:JAVA_HOME = "C:\path\to\jdk-17+"
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+cd banking-transaction-system\backend
+mvn spring-boot:run
+```
+
+The backend listens on `http://localhost:8080`.
+
+---
+
+## 7. Execute APIs (PowerShell `Invoke-RestMethod` Examples)
+
+### Health Check
+```powershell
+Invoke-RestMethod -Uri "http://localhost:8080/api/v1/health" -Method Get
+```
+
+### Customers & Accounts
+```powershell
+# Create customer
+Invoke-RestMethod -Uri "http://localhost:8080/api/customers" -Method Post -ContentType "application/json" -Body '{"fullName":"Meera Joshi","email":"meera.joshi@example.com","phone":"9876501234"}'
+
+# Open account
+Invoke-RestMethod -Uri "http://localhost:8080/api/accounts" -Method Post -ContentType "application/json" -Body '{"customerId":1,"accountType":"SAVINGS","initialBalance":5000.00}'
+
+# Lookup account
+Invoke-RestMethod -Uri "http://localhost:8080/api/accounts/1" -Method Get
+```
+
+### Transactions & Batch Processing
+```powershell
+# Deposit
+Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/deposit" -Method Post -ContentType "application/json" -Body '{"transactionId":"API-DEP-001","accountId":1,"amount":500.00,"description":"Cash deposit"}'
+
+# Withdrawal
+Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/withdraw" -Method Post -ContentType "application/json" -Body '{"transactionId":"API-WDR-001","accountId":1,"amount":200.00,"description":"ATM withdrawal"}'
+
+# Transfer
+Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/transfer" -Method Post -ContentType "application/json" -Body '{"transactionId":"API-TRF-001","sourceAccountId":1,"destinationAccountId":2,"amount":300.00,"description":"Rent transfer"}'
+
+# Lookup by transactionId and account history
+Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/API-TRF-001" -Method Get
+Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/account/1?page=0&size=20&sortBy=createdAt&sortDir=desc" -Method Get
+
+# Concurrent batch processing
+Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/batch" -Method Post -ContentType "application/json" -Body '{"batchId":"API-BATCH-001","transactions":[{"transactionId":"B-001","type":"DEPOSIT","destinationAccountId":1,"amount":100.00},{"transactionId":"B-002","type":"TRANSFER","sourceAccountId":1,"destinationAccountId":2,"amount":50.00}]}'
 ```
 
 ---
 
-## 15. Sample API Requests & Responses
+## 8. Run Automated Tests
 
-### Open an Account
-```powershell
-$body = @{ customerId = 1; accountType = "SAVINGS"; initialBalance = 10000.00 } | ConvertTo-Json
-Invoke-RestMethod -Method POST -Uri http://localhost:8080/api/accounts -ContentType "application/json" -Body $body
-```
+From `banking-transaction-system/backend`:
 
-### Perform a Transfer
 ```powershell
-$body = @{
-    transactionId = "TXN-DEMO-001"
-    sourceAccountId = 1
-    destinationAccountId = 2
-    amount = 1500.00
-    description = "Demo transfer"
-} | ConvertTo-Json
-Invoke-RestMethod -Method POST -Uri http://localhost:8080/api/transactions/transfer -ContentType "application/json" -Body $body
+# Unit & WebMVC slice tests (no PostgreSQL required)
+.\mvnw.cmd test "-Dtest=CustomerServiceTest,AccountServiceTest,TransactionServiceTest,BatchTransactionServiceTest,TransactionThreadPoolExecutorTest,CustomerControllerTest,AccountControllerTest,TransactionControllerTest,BatchTransactionControllerTest"
+
+# Full unit + PostgreSQL integration & concurrency suite (requires banking_test_db & TEST_DB_PASSWORD)
+.\mvnw.cmd test "-Dgroups=!benchmark"
 ```
 
 ---
 
-## 16. Unit Test Execution
+## 9. Run the 50,000+ Performance Benchmarks
 
-Run all 83 unit and MockMvc slice tests (zero database dependency, executes in ~20 seconds):
-
-```powershell
-cd backend
-.\mvnw.cmd test "-Dtest=BatchTransactionServiceTest,TransactionThreadPoolExecutorTest,BatchTransactionControllerTest,CustomerServiceTest,AccountServiceTest,TransactionServiceTest,CustomerControllerTest,AccountControllerTest,TransactionControllerTest"
-```
-**Result:** `83 tests run, 0 failures, 0 errors, BUILD SUCCESS`.
-
----
-
-## 17. Integration Test Execution
-
-Run Spring Boot integration tests against the isolated PostgreSQL `banking_test_db`:
+`StressBenchmark50kTest` + `Benchmark50kHarness` execute an identical 50,000-transaction deterministic workload across **1, 5, 10, and 20 workers** in controlled 250-item chunks (`queueCapacity = 500`), sampling `HikariPoolMXBean` live and asserting exact balance conservation and DB table counts:
 
 ```powershell
-$env:TEST_DB_PASSWORD="your_postgres_password"
-cd backend
-.\mvnw.cmd test "-Dtest=TransactionControllerIntegrationTest,BatchTransactionIntegrationTest"
+cd banking-transaction-system\backend
+.\mvnw.cmd test "-Dgroups=benchmark-50k"
 ```
 
 ---
 
-## 18. Concurrency Test Execution
+## 10. Execute the Five SQL Reports
 
-Verify pessimistic locking, simultaneous overdraft prevention, and deadlock avoidance under real multi-threaded contention:
+Run from `banking-transaction-system/`:
 
 ```powershell
-$env:TEST_DB_PASSWORD="your_postgres_password"
-cd backend
-.\mvnw.cmd test "-Dtest=TransactionConcurrencyTest"
-```
-**Verified Scenarios:**
-- 10 concurrent deposits $\to$ Zero lost updates.
-- ₹7,000 + ₹5,000 concurrent withdrawals from ₹10,000 $\to$ Exactly one succeeds, second fails. Balance never negative.
-- Bidirectional transfers ($A \to B$ and $B \to A$) $\to$ Zero deadlocks.
+$env:PGPASSWORD = "your_postgres_password"
 
----
+# Report 1: Top 10 accounts by transaction volume
+psql -U postgres -d banking_db -f database/reports/01_top_10_accounts_by_volume.sql
 
-## 19. Benchmark Execution
+# Report 2: Failed transactions grouped by reason
+psql -U postgres -d banking_db -f database/reports/02_failed_transactions_by_reason.sql
 
-### 19.1 Progressive Worker Benchmarks (200 Transactions)
-```powershell
-$env:TEST_DB_PASSWORD="your_postgres_password"
-cd backend
+# Report 3: Daily transaction amount by transaction type
+psql -U postgres -d banking_db -f database/reports/03_daily_transaction_amount_by_type.sql
 
-# 1 Worker
-.\mvnw.cmd test "-Dtest=TransactionBenchmarkTest#benchmark_1Worker_200Transfers"
-# 5 Workers
-.\mvnw.cmd test "-Dtest=TransactionBenchmarkTest#benchmark_5Workers_200Transfers"
-# 10 Workers
-.\mvnw.cmd test "-Dtest=TransactionBenchmarkTest#benchmark_10Workers_200Transfers"
-# 20 Workers
-.\mvnw.cmd test "-Dtest=TransactionBenchmarkTest#benchmark_20Workers_200Transfers"
-```
+# Report 4: Accounts with more than N transactions (parameterized via -v min_tx_count)
+psql -U postgres -d banking_db -v min_tx_count=10 -f database/reports/04_accounts_with_more_than_n_transactions.sql
 
-### 19.2 50,000+ Transaction Stress Benchmark
-Submits 50,000 mixed transactions in 100 chunked batches of 500 across 10 active accounts:
-```powershell
-$env:TEST_DB_PASSWORD="your_postgres_password"
-cd backend
-.\mvnw.cmd test "-Dtest=StressBenchmark50kTest#benchmark50k_10Workers"
+# Report 5: Complete transaction history for a customer (parameterized via -v customer_id)
+psql -U postgres -d banking_db -v customer_id=1 -f database/reports/05_customer_transaction_history.sql
 ```
 
 ---
 
-## 20. SQL Report Execution
+## 11. Actual Benchmark Results & Concurrency Trade-offs
 
-Execute the five required assignment reports against PostgreSQL:
+> [!IMPORTANT]
+> **Live PostgreSQL Execution Status: PENDING**
+> Because local PostgreSQL (`localhost:5432`) is not installed or running in this environment, live `50,000+` benchmark numbers and live `EXPLAIN (ANALYZE, BUFFERS)` query plans are marked **PENDING** until executed against a local PostgreSQL instance. No fabricated or estimated numbers are included.
 
-```powershell
-$env:PGPASSWORD="your_postgres_password"
-cd banking-transaction-system
+| Workers | Dataset Size | Chunk Size / Queue | Expected Behaviour & Trade-off | Measured Results |
+|---|---|---|---|---|
+| **1** | 50,000 txns | 250 / 500 | Zero cross-thread lock contention; limited to 1 DB connection at a time | *Pending local PostgreSQL run* |
+| **5** | 50,000 txns | 250 / 500 | Parallelism across the 10 shared accounts; low lock-wait overhead | *Pending local PostgreSQL run* |
+| **10** | 50,000 txns | 250 / 500 | Worker count matches 10 active accounts; higher throughput with moderate `FOR UPDATE` serialization | *Pending local PostgreSQL run* |
+| **20** | 50,000 txns | 250 / 500 | Workers exceed 10 active accounts (20 < HikariCP max 30); row-level lock contention on shared accounts becomes the primary bottleneck rather than thread starvation | *Pending local PostgreSQL run* |
 
-# 1. Top 10 accounts by volume
-psql -U postgres -d banking_test_db -f database/reports/01_top_10_accounts_by_volume.sql
-
-# 2. Failed transactions grouped by reason
-psql -U postgres -d banking_test_db -f database/reports/02_failed_transactions_by_reason.sql
-
-# 3. Daily transaction amount by type
-psql -U postgres -d banking_test_db -f database/reports/03_daily_transaction_amount_by_type.sql
-
-# 4. Accounts with more than N transactions
-psql -U postgres -d banking_test_db -v min_tx_count=2 -f database/reports/04_accounts_with_more_than_n_transactions.sql
-
-# 5. Customer transaction history
-psql -U postgres -d banking_test_db -v customer_id=1 -f database/reports/05_customer_transaction_history.sql
-```
-
----
-
-## 21. Performance Analysis & Query Optimization
-
-Documented in [docs/sql-performance-analysis.md](docs/sql-performance-analysis.md):
-- **Transaction Hot Path (`existsByTransactionId`):** Operates via `Index Only Scan` on `uk_bank_transactions_transaction_id` in $O(\log N)$ time.
-- **Daily Volume Aggregation:** Added covering composite index `idx_bank_transactions_status_created_type` with `INCLUDE (amount)` in `004_performance_indexes.sql`, converting full heap sequential scans into fast `Index Only Scan`s.
-
----
-
-## 22. Logging & Exception Handling
-
-- **Structured Logging:** Detailed samples in [docs/sample-structured-logs.md](docs/sample-structured-logs.md). Emits thread names, transaction IDs, account numbers, amounts, and durations.
-- **Centralized Handling:** `GlobalExceptionHandler` maps domain exceptions to standard RFC-compliant HTTP status codes (`400`, `404`, `409`, `422`, `500`).
-
----
-
-## 23. Design Decisions & Trade-Offs
-
-1. **Pessimistic vs. Optimistic Locking:**
-   - *Decision:* Pessimistic write locking (`SELECT ... FOR UPDATE`).
-   - *Trade-off:* Slightly longer lock hold times under contention in exchange for zero rollback-retry storms and deterministic serial execution.
-2. **Deterministic Primary Key Lock Ordering:**
-   - *Decision:* Order accounts by $\min(\text{ID})$ and $\max(\text{ID})$ before requesting locks.
-   - *Trade-off:* Minimal sorting overhead in Java ($\sim 1 \mu s$) to completely eliminate circular-wait database deadlocks.
-3. **Propagation Scope Split (`REQUIRED` vs `REQUIRES_NEW`):**
-   - *Decision:* Use `REQUIRED` for success (atomic commit on 1 connection) and `REQUIRES_NEW` for failure logging.
-   - *Trade-off:* Keeps failure audits permanent while preventing Hikari connection pool exhaustion.
-4. **Bounded Queue Chunking:**
-   - *Decision:* Process 50,000 transactions in bounded batches of 500 items.
-   - *Trade-off:* Requires chunking loops on the client/test harness, but guarantees zero JVM heap exhaustion.
-
----
-
-## 24. Known Limitations
-
-1. **Single-Node Database:** Locking is enforced by PostgreSQL row-level locks. For a multi-region active-active distributed database, distributed consensus (e.g. Raft/Spanner) or two-phase commit (2PC) would be required.
-2. **Web Frontend:** The backend provides complete, fully tested REST APIs. The React frontend referenced in early architecture specifications remains a separate decoupled client interface.
+### Key Architectural Trade-offs
+1. **Pessimistic locking (`SELECT ... FOR UPDATE`) vs Optimistic locking (`@Version`)**: Chosen to guarantee strict serialisation on hot accounts without application-level retry storms; trade-off is lock-wait serialization when worker count exceeds distinct hot accounts.
+2. **Ascending ID lock ordering in transfers**: Eliminates circular-wait deadlocks (`A -> B` vs `B -> A`) with zero retry overhead.
+3. **Bounded `ThreadPoolExecutor` + chunked submission**: `CHUNK_SIZE = 250` with `queueCapacity = 500` avoids holding 50,000 `Future` objects in heap memory while preserving back-pressure (`TaskRejectedException`).
+4. **`Propagation.REQUIRES_NEW` for failure/audit recording**: Ensures failed/rejected attempts commit permanently even when the outer transaction rolls back to release row locks.

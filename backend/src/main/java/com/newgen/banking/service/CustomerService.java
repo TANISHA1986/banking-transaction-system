@@ -7,6 +7,8 @@ import com.newgen.banking.entity.Customer;
 import com.newgen.banking.exception.DuplicateResourceException;
 import com.newgen.banking.exception.ResourceNotFoundException;
 import com.newgen.banking.repository.CustomerRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -24,6 +26,7 @@ import java.util.Set;
 @Service
 public class CustomerService {
 
+    private static final Logger log = LoggerFactory.getLogger(CustomerService.class);
     private static final int MAX_PAGE_SIZE = 100;
     private static final Set<String> ALLOWED_SORT_FIELDS = Set.of("id", "fullName", "email", "createdAt");
 
@@ -51,11 +54,13 @@ public class CustomerService {
         customer.setPhone(normalizedPhone);
 
         Customer savedCustomer = customerRepository.save(customer);
+        log.info("op=CREATE_CUSTOMER customerId={} result=SUCCESS", savedCustomer.getId());
         return CustomerResponse.from(savedCustomer);
     }
 
     @Transactional(readOnly = true)
     public List<CustomerResponse> getAllCustomers() {
+        log.debug("op=LIST_CUSTOMERS");
         return customerRepository.findAll(Sort.by(Sort.Direction.ASC, "id"))
                 .stream()
                 .map(CustomerResponse::from)

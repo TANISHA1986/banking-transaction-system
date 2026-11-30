@@ -68,8 +68,9 @@ public class TransactionRecordingService {
         BankTransaction tx = buildTransaction(transactionId, type, amount, source, destination,
                 TransactionStatus.SUCCESS, description, null);
         BankTransaction savedTx = saveBankTransaction(tx);
-        saveAudit(savedTx, TransactionStatus.SUCCESS, startNanos, details);
-        log.info("Transaction {} ({}) committed with status SUCCESS", transactionId, type);
+        long durationMs = saveAudit(savedTx, TransactionStatus.SUCCESS, startNanos, details);
+        log.info("txId={} op={} acct={} result=SUCCESS durationMs={}",
+                transactionId, type, formatAccountRef(source, destination), durationMs);
         return savedTx;
     }
 
@@ -93,7 +94,7 @@ public class TransactionRecordingService {
         BankTransaction tx = buildTransaction(transactionId, type, amount, source, destination,
                 status, description, reason);
         BankTransaction savedTx = saveBankTransaction(tx);
-        saveAudit(savedTx, status, startNanos, reason);
+        long durationMs = saveAudit(savedTx, status, startNanos, reason);
 
         FailedTransaction failed = new FailedTransaction();
         failed.setBankTransaction(savedTx);
@@ -102,7 +103,9 @@ public class TransactionRecordingService {
         failed.setFailureReason(reason);
         failedTransactionRepository.save(failed);
 
-        log.warn("Transaction {} ({}) committed with status {}: {}", transactionId, type, status, reason);
+        log.warn("txId={} op={} acct={} result={} durationMs={} errorCategory={}",
+                transactionId, type, formatAccountRef(source, destination), status, durationMs, errorCategory);
+        log.debug("Failure detail for txId={}: {}", transactionId, reason);
         return savedTx;
     }
 
@@ -146,7 +149,7 @@ public class TransactionRecordingService {
         return tx;
     }
 
-    private void saveAudit(
+    private long saveAudit(
             BankTransaction transaction,
             TransactionStatus status,
             long startNanos,
@@ -160,5 +163,19 @@ public class TransactionRecordingService {
         audit.setEventStatus(status);
         audit.setEventDetails(details);
         transactionAuditRepository.save(audit);
+        return durationMs;
+    }
+
+    private static String formatAccountRef(Account source, Account destination) {
+        if (source != null && destination != null) {
+            return source.getAccountNumber() + "->" + destination.getAccountNumber();
+        }
+        if (source != null) {
+            return source.getAccountNumber();
+        }
+        if (destination != null) {
+            return destination.getAccountNumber();
+        }
+        return "UNKNOWN";
     }
 }
