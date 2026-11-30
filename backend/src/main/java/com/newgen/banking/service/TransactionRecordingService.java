@@ -69,8 +69,8 @@ public class TransactionRecordingService {
                 TransactionStatus.SUCCESS, description, null);
         BankTransaction savedTx = saveBankTransaction(tx);
         long durationMs = saveAudit(savedTx, TransactionStatus.SUCCESS, startNanos, details);
-        log.info("txId={} op={} acct={} result=SUCCESS durationMs={}",
-                transactionId, type, formatAccountRef(source, destination), durationMs);
+        log.info("Committed accountRef={} result=SUCCESS durationMs={}",
+                formatAccountRef(source, destination), durationMs);
         return savedTx;
     }
 
@@ -103,9 +103,9 @@ public class TransactionRecordingService {
         failed.setFailureReason(reason);
         failedTransactionRepository.save(failed);
 
-        log.warn("txId={} op={} acct={} result={} durationMs={} errorCategory={}",
-                transactionId, type, formatAccountRef(source, destination), status, durationMs, errorCategory);
-        log.debug("Failure detail for txId={}: {}", transactionId, reason);
+        log.warn("Recorded failure accountRef={} result={} durationMs={} errorCategory={}",
+                formatAccountRef(source, destination), status, durationMs, errorCategory);
+        log.debug("Failure detail: {}", reason);
         return savedTx;
     }
 
@@ -115,16 +115,24 @@ public class TransactionRecordingService {
         try {
             return bankTransactionRepository.save(tx);
         } catch (DataIntegrityViolationException ex) {
-            String msg = ex.getMessage() != null ? ex.getMessage().toLowerCase() : "";
-            if (ex.getCause() != null && ex.getCause().getMessage() != null) {
-                msg += " " + ex.getCause().getMessage().toLowerCase();
-            }
-            if (msg.contains("transaction_id") || msg.contains("uk_bank_transactions_transaction_id")) {
+            if (isDuplicateTransactionViolation(ex)) {
                 throw new DuplicateTransactionException(
                         "Duplicate transaction request rejected for transactionId: " + tx.getTransactionId(), ex);
             }
             throw ex;
         }
+    }
+
+    private static boolean isDuplicateTransactionViolation(DataIntegrityViolationException ex) {
+        Throwable specific = ex.getMostSpecificCause();
+        String specificMsg = specific != null && specific.getMessage() != null
+                ? specific.getMessage().toLowerCase()
+                : "";
+        String topMsg = ex.getMessage() != null ? ex.getMessage().toLowerCase() : "";
+        return specificMsg.contains("uk_bank_transactions_transaction_id")
+                || specificMsg.contains("transaction_id")
+                || topMsg.contains("uk_bank_transactions_transaction_id")
+                || topMsg.contains("transaction_id");
     }
 
     private BankTransaction buildTransaction(

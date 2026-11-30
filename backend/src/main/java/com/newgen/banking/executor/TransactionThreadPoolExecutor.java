@@ -56,6 +56,8 @@ public class TransactionThreadPoolExecutor implements SmartLifecycle {
 
     @Override
     public void start() {
+        props.validate();
+
         BlockingQueue<Runnable> workQueue =
                 new LinkedBlockingQueue<>(props.getQueueCapacity());
 

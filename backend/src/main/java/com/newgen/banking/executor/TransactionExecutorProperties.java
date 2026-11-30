@@ -1,7 +1,6 @@
 package com.newgen.banking.executor;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import jakarta.annotation.PostConstruct;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
@@ -22,8 +21,6 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "banking.executor")
 public class TransactionExecutorProperties {
 
-    private static final Logger log = LoggerFactory.getLogger(TransactionExecutorProperties.class);
-
     /** Number of threads always kept alive, even when idle. */
     private int corePoolSize = 5;
 
@@ -41,6 +38,20 @@ public class TransactionExecutorProperties {
 
     /** Prefix for worker thread names (useful in logs and stack traces). */
     private String threadNamePrefix = "txn-worker-";
+
+    @PostConstruct
+    public void validate() {
+        if (maxPoolSize < corePoolSize) {
+            throw new IllegalArgumentException(
+                    "maxPoolSize (" + maxPoolSize + ") must be >= corePoolSize (" + corePoolSize + ")");
+        }
+        if (keepAliveSeconds < 0) {
+            throw new IllegalArgumentException("keepAliveSeconds must be >= 0");
+        }
+        if (shutdownTimeoutSeconds < 0) {
+            throw new IllegalArgumentException("shutdownTimeoutSeconds must be >= 0");
+        }
+    }
 
     // ── Getters & Setters ─────────────────────────────────────────────────────
 
@@ -64,11 +75,13 @@ public class TransactionExecutorProperties {
 
     public int getKeepAliveSeconds() { return keepAliveSeconds; }
     public void setKeepAliveSeconds(int keepAliveSeconds) {
+        if (keepAliveSeconds < 0) throw new IllegalArgumentException("keepAliveSeconds must be >= 0");
         this.keepAliveSeconds = keepAliveSeconds;
     }
 
     public int getShutdownTimeoutSeconds() { return shutdownTimeoutSeconds; }
     public void setShutdownTimeoutSeconds(int shutdownTimeoutSeconds) {
+        if (shutdownTimeoutSeconds < 0) throw new IllegalArgumentException("shutdownTimeoutSeconds must be >= 0");
         this.shutdownTimeoutSeconds = shutdownTimeoutSeconds;
     }
 

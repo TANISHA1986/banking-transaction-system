@@ -247,4 +247,110 @@ class BatchTransactionControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status").value(400));
     }
+
+    @Test
+    void batch_ShouldReturn400_WhenAccountIdsAreNonPositive() throws Exception {
+        String body = """
+                {
+                  "transactions": [
+                    { "type": "TRANSFER", "sourceAccountId": 0, "destinationAccountId": -2, "amount": 100.00 }
+                  ]
+                }
+                """;
+
+        mockMvc.perform(post("/api/transactions/batch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.validationErrors['transactions[0].sourceAccountId']").exists())
+                .andExpect(jsonPath("$.validationErrors['transactions[0].destinationAccountId']").exists());
+    }
+
+    @Test
+    void batch_ShouldReturn400_WhenDepositMissingDestinationOrHasSource() throws Exception {
+        String missingDest = """
+                {
+                  "transactions": [
+                    { "type": "DEPOSIT", "amount": 100.00 }
+                  ]
+                }
+                """;
+        mockMvc.perform(post("/api/transactions/batch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(missingDest))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.validationErrors['transactions[0].depositAccountsValid']").exists());
+
+        String unexpectedSrc = """
+                {
+                  "transactions": [
+                    { "type": "DEPOSIT", "sourceAccountId": 1, "destinationAccountId": 2, "amount": 100.00 }
+                  ]
+                }
+                """;
+        mockMvc.perform(post("/api/transactions/batch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(unexpectedSrc))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.validationErrors['transactions[0].depositAccountsValid']").exists());
+    }
+
+    @Test
+    void batch_ShouldReturn400_WhenWithdrawalMissingSourceOrHasDestination() throws Exception {
+        String missingSrc = """
+                {
+                  "transactions": [
+                    { "type": "WITHDRAWAL", "amount": 100.00 }
+                  ]
+                }
+                """;
+        mockMvc.perform(post("/api/transactions/batch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(missingSrc))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.validationErrors['transactions[0].withdrawalAccountsValid']").exists());
+
+        String unexpectedDst = """
+                {
+                  "transactions": [
+                    { "type": "WITHDRAWAL", "sourceAccountId": 1, "destinationAccountId": 2, "amount": 100.00 }
+                  ]
+                }
+                """;
+        mockMvc.perform(post("/api/transactions/batch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(unexpectedDst))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.validationErrors['transactions[0].withdrawalAccountsValid']").exists());
+    }
+
+    @Test
+    void batch_ShouldReturn400_WhenTransferMissingAccountOrSameSourceAndDestination() throws Exception {
+        String missingDst = """
+                {
+                  "transactions": [
+                    { "type": "TRANSFER", "sourceAccountId": 1, "amount": 100.00 }
+                  ]
+                }
+                """;
+        mockMvc.perform(post("/api/transactions/batch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(missingDst))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.validationErrors['transactions[0].transferAccountsValid']").exists());
+
+        String sameAccount = """
+                {
+                  "transactions": [
+                    { "type": "TRANSFER", "sourceAccountId": 5, "destinationAccountId": 5, "amount": 100.00 }
+                  ]
+                }
+                """;
+        mockMvc.perform(post("/api/transactions/batch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(sameAccount))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.validationErrors['transactions[0].transferAccountsValid']").exists());
+    }
 }

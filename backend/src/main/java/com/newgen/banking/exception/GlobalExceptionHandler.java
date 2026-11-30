@@ -40,8 +40,8 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiErrorResponse> handleDuplicateResource(
             DuplicateResourceException ex,
             HttpServletRequest request) {
-        log.warn("Duplicate resource conflict on path={} errorCategory=DUPLICATE_RESOURCE message={}",
-                request.getRequestURI(), ex.getMessage());
+        log.warn("Duplicate resource conflict on path={} errorCategory=DUPLICATE_RESOURCE",
+                request.getRequestURI());
         return buildErrorResponse(HttpStatus.CONFLICT, ex.getMessage(), request, null);
     }
 

@@ -17,16 +17,23 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import org.slf4j.MDC;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -310,5 +317,143 @@ class BatchTransactionServiceTest {
         assertEquals(0, result.failed());
         assertEquals(TransactionStatus.REJECTED, result.results().get(2).status());
         assertTrue(result.results().get(2).failureReason().contains("pool saturated"));
+    }
+
+    @Test
+    @DisplayName("Timed out task: future throws TimeoutException, cancels future, and records FAILED")
+    @SuppressWarnings("unchecked")
+    void processBatch_TimedOutTask_ShouldCancelFutureAndCountFailed() throws Exception {
+        List<BatchTransactionItem> items = List.of(
+                new BatchTransactionItem("TXN-TIMEOUT", TransactionType.DEPOSIT, null, 1L, new BigDecimal("50.00"), null)
+        );
+        BatchTransactionRequest request = new BatchTransactionRequest("BATCH-TIMEOUT", items);
+
+        Future<TransactionResponse> timedOutFuture = mock(Future.class);
+        when(timedOutFuture.get(anyLong(), any(TimeUnit.class))).thenThrow(new TimeoutException("Exceeded 60s"));
+
+        when(executor.getCorePoolSize()).thenReturn(4);
+        when(executor.getQueueCapacity()).thenReturn(10);
+        doReturn(timedOutFuture).when(executor).submit(any());
+
+        BatchTransactionResult result = batchService.processBatch(request);
+
+        assertEquals(1, result.totalSubmitted());
+        assertEquals(1, result.accepted());
+        assertEquals(0, result.rejected());
+        assertEquals(0, result.successful());
+        assertEquals(1, result.failed());
+        assertEquals(TransactionStatus.FAILED, result.results().get(0).status());
+        assertTrue(result.results().get(0).failureReason().contains("timed out"));
+        verify(timedOutFuture).cancel(true);
+    }
+
+    @Test
+    @DisplayName("Worker thread receives batch/tx MDC during execution and clears MDC afterward even on failure")
+    void processBatch_ShouldPropagateAndClearMdcOnWorkerThread() {
+        TransactionService mockTxService = mock(TransactionService.class);
+        com.newgen.banking.executor.TransactionExecutorProperties props =
+                new com.newgen.banking.executor.TransactionExecutorProperties();
+        props.setCorePoolSize(1);
+        props.setMaxPoolSize(1);
+        props.setQueueCapacity(4);
+        props.setThreadNamePrefix("mdc-worker-");
+        TransactionThreadPoolExecutor realPool = new TransactionThreadPoolExecutor(props);
+        realPool.start();
+
+        try {
+            java.util.concurrent.atomic.AtomicReference<String> seenBatchId = new java.util.concurrent.atomic.AtomicReference<>();
+            java.util.concurrent.atomic.AtomicReference<String> seenTxId = new java.util.concurrent.atomic.AtomicReference<>();
+            java.util.concurrent.atomic.AtomicReference<String> seenOp = new java.util.concurrent.atomic.AtomicReference<>();
+
+            when(mockTxService.deposit(any())).thenAnswer(invocation -> {
+                seenBatchId.set(MDC.get("batchId"));
+                seenTxId.set(MDC.get("txId"));
+                seenOp.set(MDC.get("op"));
+                throw new InsufficientBalanceException("Simulated failure");
+            });
+
+            BatchTransactionService realBatch = new BatchTransactionService(mockTxService, realPool);
+            BatchTransactionRequest request = new BatchTransactionRequest(
+                    "BATCH-MDC-1",
+                    List.of(new BatchTransactionItem("TXN-MDC-1", TransactionType.DEPOSIT, null, 7L,
+                            new BigDecimal("25.00"), null))
+            );
+
+            BatchTransactionResult result = realBatch.processBatch(request);
+
+            assertEquals(1, result.failed());
+            assertEquals("BATCH-MDC-1", seenBatchId.get());
+            assertEquals("TXN-MDC-1", seenTxId.get());
+            assertEquals("DEPOSIT", seenOp.get());
+
+            // Verify worker thread MDC was cleared after task failure
+            String leaked = realPool.submit(() ->
+                    MDC.get("batchId") + "|" + MDC.get("txId") + "|" + MDC.get("op") + "|" + MDC.get("acct")).get();
+            assertEquals("null|null|null|null", leaked);
+            assertEquals(null, MDC.get("batchId"));
+        } catch (Exception ex) {
+            throw new RuntimeException(ex);
+        } finally {
+            realPool.stop();
+        }
+    }
+
+    @Test
+    @DisplayName("Real bounded executor saturation rejects excess batch items gracefully")
+    void processBatch_WithSmallRealBoundedExecutor_ShouldRecordRejectionsWhenSaturated() throws Exception {
+        TransactionService mockTxService = mock(TransactionService.class);
+
+        com.newgen.banking.executor.TransactionExecutorProperties tinyProps =
+                new com.newgen.banking.executor.TransactionExecutorProperties();
+        tinyProps.setCorePoolSize(1);
+        tinyProps.setMaxPoolSize(1);
+        tinyProps.setQueueCapacity(2);
+        tinyProps.setThreadNamePrefix("sat-unit-");
+        TransactionThreadPoolExecutor tinyPool = new TransactionThreadPoolExecutor(tinyProps);
+        tinyPool.start();
+
+        java.util.concurrent.CountDownLatch enteredWorker = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseBlockers = new java.util.concurrent.CountDownLatch(1);
+        try {
+            // Occupy 1 active worker + 2 bounded queue slots = 3/3 capacity full
+            tinyPool.submit(() -> {
+                enteredWorker.countDown();
+                releaseBlockers.await(5, TimeUnit.SECONDS);
+                return null;
+            });
+            assertTrue(enteredWorker.await(2, TimeUnit.SECONDS));
+            tinyPool.submit(() -> {
+                releaseBlockers.await(5, TimeUnit.SECONDS);
+                return null;
+            });
+            tinyPool.submit(() -> {
+                releaseBlockers.await(5, TimeUnit.SECONDS);
+                return null;
+            });
+
+            BatchTransactionService realBatch = new BatchTransactionService(mockTxService, tinyPool);
+            List<BatchTransactionItem> items = List.of(
+                    new BatchTransactionItem("TXN-S1", TransactionType.DEPOSIT, null, 1L, new BigDecimal("10.00"), null),
+                    new BatchTransactionItem("TXN-S2", TransactionType.DEPOSIT, null, 1L, new BigDecimal("10.00"), null),
+                    new BatchTransactionItem("TXN-S3", TransactionType.DEPOSIT, null, 1L, new BigDecimal("10.00"), null),
+                    new BatchTransactionItem("TXN-S4", TransactionType.DEPOSIT, null, 1L, new BigDecimal("10.00"), null),
+                    new BatchTransactionItem("TXN-S5", TransactionType.DEPOSIT, null, 1L, new BigDecimal("10.00"), null)
+            );
+
+            BatchTransactionResult result = realBatch.processBatch(new BatchTransactionRequest("BATCH-REAL-SAT", items));
+
+            assertEquals(5, result.totalSubmitted());
+            assertEquals(0, result.accepted());
+            assertEquals(5, result.rejected());
+            assertEquals(0, result.successful());
+            assertEquals(0, result.failed());
+            assertTrue(result.results().stream().allMatch(r ->
+                    r.status() == TransactionStatus.REJECTED
+                            && r.failureReason().contains("thread pool saturated")));
+            org.mockito.Mockito.verifyNoInteractions(mockTxService);
+        } finally {
+            releaseBlockers.countDown();
+            tinyPool.stop();
+        }
     }
 }

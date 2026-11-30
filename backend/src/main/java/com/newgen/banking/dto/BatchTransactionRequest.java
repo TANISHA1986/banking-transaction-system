@@ -20,7 +20,6 @@ public record BatchTransactionRequest(
 
         @NotEmpty(message = "Batch must contain at least one transaction")
         @Size(max = 1000, message = "Batch cannot exceed 1000 transactions per request")
-        @Valid
-        List<BatchTransactionItem> transactions
+        List<@Valid BatchTransactionItem> transactions
 ) {
 }

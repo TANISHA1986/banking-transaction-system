@@ -204,4 +204,36 @@ class TransactionThreadPoolExecutorTest {
         assertTrue(pool.getCompletedTaskCount() >= 2,
                 "Expected at least 2 completed tasks");
     }
+
+    // ── Configuration Validation ──────────────────────────────────────────────
+
+    @Test
+    @DisplayName("Invalid core/max/queue/keepAlive/shutdown property values throw IllegalArgumentException")
+    void properties_ShouldRejectInvalidConfigurationValues() {
+        TransactionExecutorProperties invalid = new TransactionExecutorProperties();
+
+        assertThrows(IllegalArgumentException.class, () -> invalid.setCorePoolSize(0));
+        assertThrows(IllegalArgumentException.class, () -> invalid.setMaxPoolSize(0));
+        assertThrows(IllegalArgumentException.class, () -> invalid.setQueueCapacity(0));
+        assertThrows(IllegalArgumentException.class, () -> invalid.setKeepAliveSeconds(-1));
+        assertThrows(IllegalArgumentException.class, () -> invalid.setShutdownTimeoutSeconds(-1));
+
+        invalid.setKeepAliveSeconds(0);
+        assertEquals(0, invalid.getKeepAliveSeconds());
+    }
+
+    @Test
+    @DisplayName("maxPoolSize < corePoolSize fails validation and prevents executor start()")
+    void properties_ShouldRejectMaxPoolSizeSmallerThanCorePoolSize() {
+        TransactionExecutorProperties invalid = new TransactionExecutorProperties();
+        invalid.setCorePoolSize(8);
+        invalid.setMaxPoolSize(4);
+
+        IllegalArgumentException validateEx = assertThrows(IllegalArgumentException.class, invalid::validate);
+        assertTrue(validateEx.getMessage().contains("maxPoolSize"));
+
+        TransactionThreadPoolExecutor badPool = new TransactionThreadPoolExecutor(invalid);
+        assertThrows(IllegalArgumentException.class, badPool::start);
+        assertFalse(badPool.isRunning());
+    }
 }

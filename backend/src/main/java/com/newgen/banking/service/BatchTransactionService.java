@@ -14,6 +14,7 @@ import com.newgen.banking.executor.TaskRejectedException;
 import com.newgen.banking.executor.TransactionThreadPoolExecutor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -104,98 +105,108 @@ public class BatchTransactionService {
                 : List.of();
         int totalSubmitted = items.size();
 
-        log.info("Batch {} started — {} transactions submitted", batchId, totalSubmitted);
-        LocalDateTime startedAt = LocalDateTime.now();
-        long startNanos = System.nanoTime();
+        String prevBatchId = MDC.get("batchId");
+        MDC.put("batchId", batchId);
+        try {
+            log.info("Batch started — submitted={}", totalSubmitted);
+            LocalDateTime startedAt = LocalDateTime.now();
+            long startNanos = System.nanoTime();
 
-        // Calculate sliding window capacity for in-flight tasks.
-        // Uses at most half of the queue capacity (capped at 100) to avoid self-saturation.
-        int queueCap = executor.getQueueCapacity();
-        int maxInFlight = (queueCap > 0) ? Math.max(1, Math.min(queueCap / 2, 100)) : 50;
+            // Calculate sliding window capacity for in-flight tasks.
+            // Uses at most half of the queue capacity (capped at 100) to avoid self-saturation.
+            int queueCap = executor.getQueueCapacity();
+            int maxInFlight = (queueCap > 0) ? Math.max(1, Math.min(queueCap / 2, 100)) : 50;
 
-        record InFlightTask(int index, BatchTransactionItem item, Future<TransactionResponse> future) {}
-        Queue<InFlightTask> inFlight = new ArrayDeque<>();
-        BatchTransactionItemResult[] results = new BatchTransactionItemResult[totalSubmitted];
+            record InFlightTask(int index, BatchTransactionItem item, Future<TransactionResponse> future) {}
+            Queue<InFlightTask> inFlight = new ArrayDeque<>();
+            BatchTransactionItemResult[] results = new BatchTransactionItemResult[totalSubmitted];
 
-        for (int i = 0; i < totalSubmitted; i++) {
-            BatchTransactionItem item = items.get(i);
+            for (int i = 0; i < totalSubmitted; i++) {
+                BatchTransactionItem item = items.get(i);
 
-            // Eagerly harvest any in-flight tasks that have already completed
-            while (!inFlight.isEmpty() && inFlight.peek().future().isDone()) {
-                InFlightTask completed = inFlight.poll();
-                resolveAndStore(completed.index(), completed.item(), completed.future(), results, batchId);
-            }
+                // Eagerly harvest any in-flight tasks that have already completed
+                while (!inFlight.isEmpty() && inFlight.peek().future().isDone()) {
+                    InFlightTask completed = inFlight.poll();
+                    resolveAndStore(completed.index(), completed.item(), completed.future(), results, batchId);
+                }
 
-            // If in-flight window is full, wait for the oldest task to finish (bounded backpressure)
-            while (inFlight.size() >= maxInFlight) {
-                InFlightTask oldest = inFlight.poll();
-                resolveAndStore(oldest.index(), oldest.item(), oldest.future(), results, batchId);
-            }
+                // If in-flight window is full, wait for the oldest task to finish (bounded backpressure)
+                while (inFlight.size() >= maxInFlight) {
+                    InFlightTask oldest = inFlight.poll();
+                    resolveAndStore(oldest.index(), oldest.item(), oldest.future(), results, batchId);
+                }
 
-            // Submit next task to executor
-            try {
-                Future<TransactionResponse> future = executor.submit(buildCallable(item));
-                inFlight.add(new InFlightTask(i, item, future));
-            } catch (TaskRejectedException ex) {
-                // Genuine queue saturation from concurrent external load
-                log.warn("Batch {} — task rejected (pool saturated): {}", batchId, ex.getMessage());
-                results[i] = BatchTransactionItemResult.failed(
-                        item.transactionId(),
-                        item.type(),
-                        item.amount(),
-                        TransactionStatus.REJECTED,
-                        "Task rejected — thread pool saturated: " + ex.getMessage()
-                );
-            } catch (Exception ex) {
-                log.error("Batch {} — unexpected error submitting task", batchId, ex);
-                results[i] = BatchTransactionItemResult.failed(
-                        item.transactionId(),
-                        item.type(),
-                        item.amount(),
-                        TransactionStatus.REJECTED,
-                        "Submission error: " + ex.getMessage()
-                );
-            }
-        }
-
-        // Drain any remaining in-flight tasks
-        while (!inFlight.isEmpty()) {
-            InFlightTask remaining = inFlight.poll();
-            resolveAndStore(remaining.index(), remaining.item(), remaining.future(), results, batchId);
-        }
-
-        // Aggregate results and metrics
-        List<BatchTransactionItemResult> resultList = new ArrayList<>(totalSubmitted);
-        int accepted = 0, rejected = 0, successful = 0, failed = 0;
-
-        for (int i = 0; i < totalSubmitted; i++) {
-            BatchTransactionItemResult itemResult = results[i];
-            resultList.add(itemResult);
-            if (itemResult.status() == TransactionStatus.REJECTED) {
-                rejected++;
-            } else {
-                accepted++;
-                if (itemResult.status() == TransactionStatus.SUCCESS) {
-                    successful++;
-                } else {
-                    failed++;
+                // Submit next task to executor
+                try {
+                    Future<TransactionResponse> future = executor.submit(buildCallable(batchId, item));
+                    inFlight.add(new InFlightTask(i, item, future));
+                } catch (TaskRejectedException ex) {
+                    // Genuine queue saturation from concurrent external load
+                    log.warn("Task rejected (pool saturated) errorCategory=THREAD_POOL_SATURATED: {}", ex.getMessage());
+                    results[i] = BatchTransactionItemResult.failed(
+                            item.transactionId(),
+                            item.type(),
+                            item.amount(),
+                            TransactionStatus.REJECTED,
+                            "Task rejected — thread pool saturated: " + ex.getMessage()
+                    );
+                } catch (Exception ex) {
+                    log.error("Unexpected error submitting task errorCategory=SUBMISSION_ERROR", ex);
+                    results[i] = BatchTransactionItemResult.failed(
+                            item.transactionId(),
+                            item.type(),
+                            item.amount(),
+                            TransactionStatus.REJECTED,
+                            "Submission error: " + ex.getMessage()
+                    );
                 }
             }
+
+            // Drain any remaining in-flight tasks
+            while (!inFlight.isEmpty()) {
+                InFlightTask remaining = inFlight.poll();
+                resolveAndStore(remaining.index(), remaining.item(), remaining.future(), results, batchId);
+            }
+
+            // Aggregate results and metrics
+            List<BatchTransactionItemResult> resultList = new ArrayList<>(totalSubmitted);
+            int accepted = 0, rejected = 0, successful = 0, failed = 0;
+
+            for (int i = 0; i < totalSubmitted; i++) {
+                BatchTransactionItemResult itemResult = results[i];
+                resultList.add(itemResult);
+                if (itemResult.status() == TransactionStatus.REJECTED) {
+                    rejected++;
+                } else {
+                    accepted++;
+                    if (itemResult.status() == TransactionStatus.SUCCESS) {
+                        successful++;
+                    } else {
+                        failed++;
+                    }
+                }
+            }
+
+            long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+            LocalDateTime completedAt = LocalDateTime.now();
+
+            BatchTransactionResult summary = BatchTransactionResult.of(
+                    batchId, startedAt, completedAt, durationMs,
+                    totalSubmitted, accepted, rejected, successful, failed,
+                    executor.getCorePoolSize(), executor.getQueueCapacity(),
+                    resultList);
+
+            log.info("Batch completed durationMs={} submitted={} accepted={} rejected={} successful={} failed={} tps={}",
+                    durationMs, totalSubmitted, accepted, rejected, successful, failed, summary.tps());
+
+            return summary;
+        } finally {
+            if (prevBatchId == null) {
+                MDC.remove("batchId");
+            } else {
+                MDC.put("batchId", prevBatchId);
+            }
         }
-
-        long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-        LocalDateTime completedAt = LocalDateTime.now();
-
-        BatchTransactionResult summary = BatchTransactionResult.of(
-                batchId, startedAt, completedAt, durationMs,
-                totalSubmitted, accepted, rejected, successful, failed,
-                executor.getCorePoolSize(), executor.getQueueCapacity(),
-                resultList);
-
-        log.info("Batch {} completed in {}ms — submitted={} accepted={} rejected={} successful={} failed={} TPS={}",
-                batchId, durationMs, totalSubmitted, accepted, rejected, successful, failed, summary.tps());
-
-        return summary;
     }
 
     private void resolveAndStore(
@@ -218,7 +229,7 @@ public class BatchTransactionService {
                         response.failureReason()
                 );
             } else {
-                log.error("Batch {} — task {} returned null response", batchId, item.transactionId());
+                log.error("Task txId={} returned null response", item.transactionId());
                 results[index] = BatchTransactionItemResult.failed(
                         item.transactionId(),
                         item.type(),
@@ -228,7 +239,7 @@ public class BatchTransactionService {
                 );
             }
         } catch (CancellationException ex) {
-            log.warn("Batch {} — task {} was cancelled", batchId, item.transactionId());
+            log.warn("Task txId={} was cancelled", item.transactionId());
             results[index] = BatchTransactionItemResult.failed(
                     item.transactionId(),
                     item.type(),
@@ -242,8 +253,8 @@ public class BatchTransactionService {
             String reason = ex.getCause() != null
                     ? ex.getCause().getMessage()
                     : ex.getMessage();
-            log.warn("Batch {} — task {} completed with business failure: {}",
-                    batchId, item.transactionId(), reason);
+            log.warn("Task txId={} completed with business failure: {}",
+                    item.transactionId(), reason);
             results[index] = BatchTransactionItemResult.failed(
                     item.transactionId(),
                     item.type(),
@@ -252,8 +263,8 @@ public class BatchTransactionService {
                     reason
             );
         } catch (TimeoutException ex) {
-            log.error("Batch {} — task {} timed out after {}s",
-                    batchId, item.transactionId(), TASK_TIMEOUT_SECONDS);
+            log.error("Task txId={} timed out after {}s",
+                    item.transactionId(), TASK_TIMEOUT_SECONDS);
             future.cancel(true);
             results[index] = BatchTransactionItemResult.failed(
                     item.transactionId(),
@@ -264,7 +275,7 @@ public class BatchTransactionService {
             );
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            log.error("Batch {} — interrupted while collecting results", batchId);
+            log.error("Interrupted while collecting batch results");
             results[index] = BatchTransactionItemResult.failed(
                     item.transactionId(),
                     item.type(),
@@ -285,33 +296,67 @@ public class BatchTransactionService {
      * item — no JPA entities, no EntityManager references. This is safe to run on any
      * worker thread.</p>
      */
-    private java.util.concurrent.Callable<TransactionResponse> buildCallable(BatchTransactionItem item) {
-        return switch (item.type()) {
-            case DEPOSIT -> () -> transactionService.deposit(
-                    new DepositRequest(
-                            item.transactionId(),
-                            item.destinationAccountId(),
-                            item.amount(),
-                            item.description()
-                    )
-            );
-            case WITHDRAWAL -> () -> transactionService.withdraw(
-                    new WithdrawalRequest(
-                            item.transactionId(),
-                            item.sourceAccountId(),
-                            item.amount(),
-                            item.description()
-                    )
-            );
-            case TRANSFER -> () -> transactionService.transfer(
-                    new TransferRequest(
-                            item.transactionId(),
-                            item.sourceAccountId(),
-                            item.destinationAccountId(),
-                            item.amount(),
-                            item.description()
-                    )
-            );
+    private java.util.concurrent.Callable<TransactionResponse> buildCallable(
+            String batchId,
+            BatchTransactionItem item) {
+        String txId = (item.transactionId() != null && !item.transactionId().isBlank())
+                ? item.transactionId().trim()
+                : "AUTO";
+        String op = item.type() != null ? item.type().name() : "UNKNOWN";
+        String acct = formatAccountContext(item);
+
+        return () -> {
+            MDC.put("batchId", batchId);
+            MDC.put("txId", txId);
+            MDC.put("op", op);
+            MDC.put("acct", acct);
+            try {
+                return switch (item.type()) {
+                    case DEPOSIT -> transactionService.deposit(
+                            new DepositRequest(
+                                    item.transactionId(),
+                                    item.destinationAccountId(),
+                                    item.amount(),
+                                    item.description()
+                            )
+                    );
+                    case WITHDRAWAL -> transactionService.withdraw(
+                            new WithdrawalRequest(
+                                    item.transactionId(),
+                                    item.sourceAccountId(),
+                                    item.amount(),
+                                    item.description()
+                            )
+                    );
+                    case TRANSFER -> transactionService.transfer(
+                            new TransferRequest(
+                                    item.transactionId(),
+                                    item.sourceAccountId(),
+                                    item.destinationAccountId(),
+                                    item.amount(),
+                                    item.description()
+                            )
+                    );
+                };
+            } finally {
+                MDC.remove("batchId");
+                MDC.remove("txId");
+                MDC.remove("op");
+                MDC.remove("acct");
+            }
         };
+    }
+
+    private static String formatAccountContext(BatchTransactionItem item) {
+        if (item.sourceAccountId() != null && item.destinationAccountId() != null) {
+            return item.sourceAccountId() + "->" + item.destinationAccountId();
+        }
+        if (item.destinationAccountId() != null) {
+            return String.valueOf(item.destinationAccountId());
+        }
+        if (item.sourceAccountId() != null) {
+            return String.valueOf(item.sourceAccountId());
+        }
+        return "UNKNOWN";
     }
 }

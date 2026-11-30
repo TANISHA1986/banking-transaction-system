@@ -88,15 +88,19 @@ public class TransactionService {
             throw new IllegalArgumentException("Deposit request must not be null");
         }
         long startNanos = System.nanoTime();
-        validatePositiveAccountId(request.accountId(), "Account ID");
-        BigDecimal amount = validateAndNormalizeAmount(request.amount());
-        String transactionId = resolveUniqueTransactionId(request.transactionId());
-        String description = normalizeDescription(request.description());
-
-        putMdc(transactionId, "DEPOSIT", String.valueOf(request.accountId()));
+        String prevTxId = MDC.get("txId");
+        String prevOp = MDC.get("op");
+        String prevAcct = MDC.get("acct");
+        putMdc("PENDING", "DEPOSIT", String.valueOf(request.accountId()));
         try {
+            validatePositiveAccountId(request.accountId(), "Account ID");
+            BigDecimal amount = validateAndNormalizeAmount(request.amount());
+            String transactionId = resolveUniqueTransactionId(request.transactionId());
+            MDC.put("txId", transactionId);
+            String description = normalizeDescription(request.description());
+
             // ── 1. Lock the destination account row (SELECT … FOR UPDATE) ──────
-            log.debug("Acquiring pessimistic lock for DEPOSIT accountId={}", request.accountId());
+            log.debug("Acquiring pessimistic lock");
             Account destination = accountRepository.findByIdForUpdate(request.accountId())
                     .orElseGet(() -> {
                         recorder.recordFailure(transactionId, TransactionType.DEPOSIT, amount,
@@ -125,7 +129,7 @@ public class TransactionService {
                     "Deposited " + amount + " into account " + destination.getAccountNumber());
             return TransactionResponse.from(savedTx);
         } finally {
-            clearMdc();
+            restoreMdc(prevTxId, prevOp, prevAcct);
         }
     }
 
@@ -141,15 +145,19 @@ public class TransactionService {
             throw new IllegalArgumentException("Withdrawal request must not be null");
         }
         long startNanos = System.nanoTime();
-        validatePositiveAccountId(request.accountId(), "Account ID");
-        BigDecimal amount = validateAndNormalizeAmount(request.amount());
-        String transactionId = resolveUniqueTransactionId(request.transactionId());
-        String description = normalizeDescription(request.description());
-
-        putMdc(transactionId, "WITHDRAWAL", String.valueOf(request.accountId()));
+        String prevTxId = MDC.get("txId");
+        String prevOp = MDC.get("op");
+        String prevAcct = MDC.get("acct");
+        putMdc("PENDING", "WITHDRAWAL", String.valueOf(request.accountId()));
         try {
+            validatePositiveAccountId(request.accountId(), "Account ID");
+            BigDecimal amount = validateAndNormalizeAmount(request.amount());
+            String transactionId = resolveUniqueTransactionId(request.transactionId());
+            MDC.put("txId", transactionId);
+            String description = normalizeDescription(request.description());
+
             // ── 1. Lock the source account row (SELECT … FOR UPDATE) ───────────
-            log.debug("Acquiring pessimistic lock for WITHDRAWAL accountId={}", request.accountId());
+            log.debug("Acquiring pessimistic lock");
             Account source = accountRepository.findByIdForUpdate(request.accountId())
                     .orElseGet(() -> {
                         recorder.recordFailure(transactionId, TransactionType.WITHDRAWAL, amount,
@@ -187,7 +195,7 @@ public class TransactionService {
                     "Withdrew " + amount + " from account " + source.getAccountNumber());
             return TransactionResponse.from(savedTx);
         } finally {
-            clearMdc();
+            restoreMdc(prevTxId, prevOp, prevAcct);
         }
     }
 
@@ -207,24 +215,28 @@ public class TransactionService {
             throw new IllegalArgumentException("Transfer request must not be null");
         }
         long startNanos = System.nanoTime();
-        validatePositiveAccountId(request.sourceAccountId(), "Source account ID");
-        validatePositiveAccountId(request.destinationAccountId(), "Destination account ID");
-        if (request.sourceAccountId().equals(request.destinationAccountId())) {
-            throw new IllegalArgumentException("Source and destination accounts must be different");
-        }
-
-        BigDecimal amount = validateAndNormalizeAmount(request.amount());
-        String transactionId = resolveUniqueTransactionId(request.transactionId());
-        String description = normalizeDescription(request.description());
-
-        putMdc(transactionId, "TRANSFER", request.sourceAccountId() + "->" + request.destinationAccountId());
+        String prevTxId = MDC.get("txId");
+        String prevOp = MDC.get("op");
+        String prevAcct = MDC.get("acct");
+        putMdc("PENDING", "TRANSFER", request.sourceAccountId() + "->" + request.destinationAccountId());
         try {
+            validatePositiveAccountId(request.sourceAccountId(), "Source account ID");
+            validatePositiveAccountId(request.destinationAccountId(), "Destination account ID");
+            if (request.sourceAccountId().equals(request.destinationAccountId())) {
+                throw new IllegalArgumentException("Source and destination accounts must be different");
+            }
+
+            BigDecimal amount = validateAndNormalizeAmount(request.amount());
+            String transactionId = resolveUniqueTransactionId(request.transactionId());
+            MDC.put("txId", transactionId);
+            String description = normalizeDescription(request.description());
+
             // ── 1. Lock BOTH account rows in ascending ID order (deadlock-safe) ─
             List<Long> orderedIds = new ArrayList<>(List.of(
                     Math.min(request.sourceAccountId(), request.destinationAccountId()),
                     Math.max(request.sourceAccountId(), request.destinationAccountId())
             ));
-            log.debug("Acquiring ordered pessimistic locks for TRANSFER orderedIds={}", orderedIds);
+            log.debug("Acquiring ordered pessimistic locks orderedIds={}", orderedIds);
             List<Account> lockedAccounts = accountRepository.findByIdsForUpdate(orderedIds);
 
             Account source = lockedAccounts.stream()
@@ -287,7 +299,7 @@ public class TransactionService {
                             + " to " + destination.getAccountNumber());
             return TransactionResponse.from(savedTx);
         } finally {
-            clearMdc();
+            restoreMdc(prevTxId, prevOp, prevAcct);
         }
     }
 
@@ -364,7 +376,8 @@ public class TransactionService {
         }
         // Fast-path check (not atomic — the DB unique constraint is the real guard)
         if (bankTransactionRepository.existsByTransactionId(transactionId)) {
-            log.warn("txId={} result=REJECTED errorCategory=DUPLICATE_TRANSACTION", transactionId);
+            MDC.put("txId", transactionId);
+            log.warn("Duplicate transaction rejected result=REJECTED errorCategory=DUPLICATE_TRANSACTION");
             throw new DuplicateTransactionException(
                     "Duplicate transaction request rejected for transactionId: " + transactionId);
         }
@@ -377,10 +390,18 @@ public class TransactionService {
         MDC.put("acct", acct);
     }
 
-    private static void clearMdc() {
-        MDC.remove("txId");
-        MDC.remove("op");
-        MDC.remove("acct");
+    private static void restoreMdc(String prevTxId, String prevOp, String prevAcct) {
+        restoreKey("txId", prevTxId);
+        restoreKey("op", prevOp);
+        restoreKey("acct", prevAcct);
+    }
+
+    private static void restoreKey(String key, String previousValue) {
+        if (previousValue == null) {
+            MDC.remove(key);
+        } else {
+            MDC.put(key, previousValue);
+        }
     }
 
     private BigDecimal validateAndNormalizeAmount(BigDecimal rawAmount) {
