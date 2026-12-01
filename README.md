@@ -71,21 +71,23 @@ $env:PGPASSWORD = "your_postgres_password"
 psql -U postgres -c "CREATE DATABASE banking_db;"
 psql -U postgres -c "CREATE DATABASE banking_test_db;"
 
+# Option A — Consolidated complete schema (all tables, constraints & indexes)
+psql -U postgres -d banking_db -v ON_ERROR_STOP=1 -f database/ddl/000_complete_schema.sql
+
+# Option B — Modular DDL scripts in order
 psql -U postgres -d banking_db -f database/ddl/001_create_customers.sql
 psql -U postgres -d banking_db -f database/ddl/002_create_accounts.sql
 psql -U postgres -d banking_db -f database/ddl/003_create_transactions.sql
-
-# Optional performance indexes (justified in docs/sql-performance-analysis.md)
 psql -U postgres -d banking_db -f database/ddl/004_performance_indexes.sql
 ```
 
-> `spring.jpa.hibernate.ddl-auto` is `none` in `application.properties` and `validate` in `application-test.properties`.
+> `spring.jpa.hibernate.ddl-auto` is `none` in `application.properties` and `validate` in `application-test.properties` (`banking_test_db` automatically initializes `001`–`004` via `spring.sql.init.schema-locations`).
 
 ---
 
 ## 5. Load Seed Data
 
-Load the idempotent sample dataset (`6` customers, `8` accounts including `ACTIVE`/`INACTIVE`/`FROZEN`, `24` multi-day transactions, audit entries, and failure rows):
+Load the idempotent sample dataset (`5` customers, `7` accounts including `ACTIVE`/`INACTIVE`/`FROZEN`, `19` multi-day transactions including `12` `SUCCESS` transactions on Account 1, audit entries, and `4` failed/rejected rows; safe for repeat execution):
 
 ```powershell
 psql -U postgres -d banking_db -f database/seed/seed_data.sql
@@ -132,6 +134,9 @@ Invoke-RestMethod -Uri "http://localhost:8080/api/accounts" -Method Post -Conten
 
 # Lookup account
 Invoke-RestMethod -Uri "http://localhost:8080/api/accounts/1" -Method Get
+
+# Update account status (ACTIVE / INACTIVE / FROZEN)
+Invoke-RestMethod -Uri "http://localhost:8080/api/accounts/1/status" -Method Patch -ContentType "application/json" -Body '{"status":"FROZEN"}'
 ```
 
 ### Transactions & Batch Processing
@@ -160,8 +165,8 @@ Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/batch" -Method Po
 From `banking-transaction-system/backend`:
 
 ```powershell
-# Unit & WebMVC slice tests (no PostgreSQL required)
-.\mvnw.cmd test "-Dtest=CustomerServiceTest,AccountServiceTest,TransactionServiceTest,BatchTransactionServiceTest,TransactionThreadPoolExecutorTest,CustomerControllerTest,AccountControllerTest,TransactionControllerTest,BatchTransactionControllerTest"
+# Unit & WebMVC slice tests (no PostgreSQL required — 112 passed, 0 failed)
+.\mvnw.cmd test "-Dtest=CustomerServiceTest,AccountServiceTest,TransactionServiceTest,TransactionRecordingServiceTest,BatchTransactionServiceTest,TransactionThreadPoolExecutorTest,CustomerControllerTest,AccountControllerTest,TransactionControllerTest,BatchTransactionControllerTest"
 
 # Full unit + PostgreSQL integration & concurrency suite (requires banking_test_db & TEST_DB_PASSWORD)
 .\mvnw.cmd test "-Dgroups=!benchmark"
@@ -201,25 +206,39 @@ psql -U postgres -d banking_db -v min_tx_count=10 -f database/reports/04_account
 
 # Report 5: Complete transaction history for a customer (parameterized via -v customer_id)
 psql -U postgres -d banking_db -v customer_id=1 -f database/reports/05_customer_transaction_history.sql
+
+# SQL Proficiency & Safe Transactional SQL Examples (uses BEGIN...ROLLBACK against banking_test_db)
+psql -U postgres -d banking_test_db -f database/queries/sql_proficiency_and_transactional_examples.sql
 ```
 
 ---
 
 ## 11. Actual Benchmark Results & Concurrency Trade-offs
 
-> [!IMPORTANT]
-> **Live PostgreSQL Execution Status: PENDING**
-> Because local PostgreSQL (`localhost:5432`) is not installed or running in this environment, live `50,000+` benchmark numbers and live `EXPLAIN (ANALYZE, BUFFERS)` query plans are marked **PENDING** until executed against a local PostgreSQL instance. No fabricated or estimated numbers are included.
+> [!NOTE]
+> **Phase 3 Verified Results (`banking_test_db`):**
+> - **Unit & WebMVC tests:** **112 passed, 0 failed, 0 skipped** across 10 non-database test classes.
+> - **PostgreSQL integration & concurrency tests (`banking_test_db`):** **42 passed, 0 failed** recorded in Phase 3 verification (5 new integration/concurrency test methods added subsequently await re-run with `TEST_DB_PASSWORD`).
+> - **50,000-transaction stress benchmark (`StressBenchmark50kTest` + `Benchmark50kHarness`):** Every worker configuration processed **50,000 submitted transactions** (`45,000` successful, `5,000` expected business failures, `0` pool rejections) with exact balance and audit/failure count verification.
+> - **SQL reports, indexes & final integrity check:** All 5 SQL reports executed cleanly, both indexes in `database/ddl/004_performance_indexes.sql` were created and verified, 4 `EXPLAIN ANALYZE` queries ran cleanly (using sequential scans on the small seeded dataset), `seed_data.sql` passed repeat idempotency verification, and final checks confirmed **7 accounts present**, **Account 1 has 12 successful transactions**, and **0 accounts have negative balances**.
 
-| Workers | Dataset Size | Chunk Size / Queue | Expected Behaviour & Trade-off | Measured Results |
+| Workers | Dataset Size | Chunk Size / Queue | Expected Behaviour & Trade-off | Measured Completed TPS (`45,000` success / `5,000` expected business failures / `0` pool rejections) |
 |---|---|---|---|---|
-| **1** | 50,000 txns | 250 / 500 | Zero cross-thread lock contention; limited to 1 DB connection at a time | *Pending local PostgreSQL run* |
-| **5** | 50,000 txns | 250 / 500 | Parallelism across the 10 shared accounts; low lock-wait overhead | *Pending local PostgreSQL run* |
-| **10** | 50,000 txns | 250 / 500 | Worker count matches 10 active accounts; higher throughput with moderate `FOR UPDATE` serialization | *Pending local PostgreSQL run* |
-| **20** | 50,000 txns | 250 / 500 | Workers exceed 10 active accounts (20 < HikariCP max 30); row-level lock contention on shared accounts becomes the primary bottleneck rather than thread starvation | *Pending local PostgreSQL run* |
+| **1** | 50,000 txns | 250 / 500 | Zero cross-thread lock contention; limited to 1 DB connection at a time | **369.61 TPS** |
+| **5** | 50,000 txns | 250 / 500 | Parallelism across the 10 shared accounts; low lock-wait overhead | **752.66 TPS** |
+| **10** | 50,000 txns | 250 / 500 | Worker count matches 10 active accounts; peak measured throughput | **819.09 TPS** |
+| **20** | 50,000 txns | 250 / 500 | Workers exceed 10 active accounts (20 < HikariCP max 30); row-level lock contention on shared accounts reduces scaling vs 10 workers | **800.82 TPS** |
 
 ### Key Architectural Trade-offs
 1. **Pessimistic locking (`SELECT ... FOR UPDATE`) vs Optimistic locking (`@Version`)**: Chosen to guarantee strict serialisation on hot accounts without application-level retry storms; trade-off is lock-wait serialization when worker count exceeds distinct hot accounts.
 2. **Ascending ID lock ordering in transfers**: Eliminates circular-wait deadlocks (`A -> B` vs `B -> A`) with zero retry overhead.
 3. **Bounded `ThreadPoolExecutor` + chunked submission**: `CHUNK_SIZE = 250` with `queueCapacity = 500` avoids holding 50,000 `Future` objects in heap memory while preserving back-pressure (`TaskRejectedException`).
 4. **`Propagation.REQUIRES_NEW` for failure/audit recording**: Ensures failed/rejected attempts commit permanently even when the outer transaction rolls back to release row locks.
+
+---
+
+## 12. Troubleshooting
+
+- **`mvnw.cmd` fails with `JAVA_HOME not found` or wrong Java version:** Set `$env:JAVA_HOME` to the **JDK root directory** (not `\bin`) and prepend `$env:JAVA_HOME\bin` to `$env:Path`.
+- **`fe_sendauth: no password supplied` / HikariCP startup failure:** Ensure `$env:DB_PASSWORD` (for `spring-boot:run`) or `$env:TEST_DB_PASSWORD` (for PostgreSQL tests) is set in your shell session before launching Maven or `psql`.
+- **PostgreSQL `FOR UPDATE` / `REQUIRES_NEW` test errors (`23503` FK violation in integration tests):** Integration test classes that invoke `REQUIRES_NEW` services must **not** be annotated `@Transactional`; commit fixture customers/accounts via `saveAndFlush` / `TransactionTemplate` and clean up in `@AfterEach`.

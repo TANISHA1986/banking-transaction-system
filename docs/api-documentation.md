@@ -7,41 +7,43 @@ The **Banking Transaction Processing System** exposes RESTful APIs for customer 
 All endpoints adhere to standard HTTP verbs and status codes:
 - `200 OK`: Successful retrieval or query
 - `201 Created`: Resource successfully created or transaction committed
-- `400 Bad Request`: Validation failure (malformed payload, invalid format, missing field)
+- `400 Bad Request`: Validation failure (malformed payload, invalid format, missing field, `InvalidTransactionException`)
 - `404 Not Found`: Target entity (customer, account, or transaction) does not exist
-- `409 Conflict`: Business duplicate conflict (e.g., duplicate customer email or duplicate transaction ID)
+- `409 Conflict`: Business state or duplicate conflict (e.g., duplicate customer email, duplicate `transactionId`, `FROZEN`/`INACTIVE` account)
 - `422 Unprocessable Content`: Business rule failure (e.g., insufficient account balance)
+- `503 Service Unavailable`: Bounded transaction thread pool saturated (`TaskRejectedException`)
 - `500 Internal Server Error`: Unexpected server or database exception
 
 ---
 
 ## 2. Standard Error Response Schema
 
-All error responses from `@RestControllerAdvice` in [GlobalExceptionHandler.java](file:///c:/Users/XPS/Documents/Newgen-Project/banking-transaction-system/backend/src/main/java/com/newgen/banking/exception/GlobalExceptionHandler.java) follow a consistent structure:
+All error responses from `@RestControllerAdvice` in [GlobalExceptionHandler.java](../backend/src/main/java/com/newgen/banking/exception/GlobalExceptionHandler.java) follow `ApiErrorResponse`:
 
 ```json
 {
-  "timestamp": "2026-11-28T09:30:00.123456",
+  "timestamp": "2026-11-30T15:30:00.123456",
   "status": 422,
   "error": "Unprocessable Content",
   "message": "Insufficient balance in account NG1000000001 (available: 50.00, requested: 500.00)",
-  "path": "/api/transactions/withdraw"
+  "path": "/api/transactions/withdraw",
+  "validationErrors": null
 }
 ```
 
-For validation failures (`400 Bad Request`), the `errors` map contains field-specific validation messages:
+For bean validation failures (`400 Bad Request`), the `validationErrors` map contains field-specific validation messages:
 
 ```json
 {
-  "timestamp": "2026-11-28T09:30:00.123456",
+  "timestamp": "2026-11-30T15:30:00.123456",
   "status": 400,
   "error": "Bad Request",
-  "message": "Validation failed",
-  "errors": {
+  "message": "Validation failed for one or more request fields",
+  "path": "/api/transactions/deposit",
+  "validationErrors": {
     "amount": "Transaction amount must be greater than zero",
     "accountId": "Account ID is required"
-  },
-  "path": "/api/transactions/deposit"
+  }
 }
 ```
 
@@ -144,6 +146,31 @@ For validation failures (`400 Bad Request`), the `errors` map contains field-spe
   - `200 OK`: Array of `AccountResponse` objects.
   - `404 Not Found`: Customer does not exist.
 
+### 4.4 List Accounts (Paginated)
+- **Endpoint:** `GET /api/accounts?page=0&size=20&sortBy=id&sortDir=asc`
+- **Responses:**
+  - `200 OK`: `PagedResponse<AccountResponse>` with pagination metadata.
+
+### 4.5 Get Account by Account Number
+- **Endpoint:** `GET /api/accounts/number/{accountNumber}`
+- **Responses:**
+  - `200 OK`: `AccountResponse` JSON.
+  - `404 Not Found`: Account number does not exist.
+
+### 4.6 Update Account Status
+- **Endpoint:** `PATCH /api/accounts/{id}/status`
+- **Description:** Updates an account lifecycle status (`ACTIVE`, `INACTIVE`, or `FROZEN`) under row-level locking.
+- **Request Body (`AccountStatusUpdateRequest`):**
+  ```json
+  {
+    "status": "FROZEN"
+  }
+  ```
+- **Responses:**
+  - `200 OK`: Updated `AccountResponse` JSON.
+  - `400 Bad Request`: Invalid account ID or missing/invalid `status`.
+  - `404 Not Found`: Account does not exist.
+
 ---
 
 ## 5. Core Banking Transaction APIs
@@ -182,9 +209,9 @@ For validation failures (`400 Bad Request`), the `errors` map contains field-spe
       "createdAt": "2026-11-28T09:10:00"
     }
     ```
-  - `400 Bad Request`: Account not ACTIVE or non-positive amount.
+  - `400 Bad Request`: Invalid transaction payload, non-positive amount, >2 decimal places, or invalid account ID (`InvalidTransactionException`).
   - `404 Not Found`: Account ID does not exist.
-  - `409 Conflict`: `transactionId` has already been processed.
+  - `409 Conflict`: Account is `FROZEN` or `INACTIVE`, or `transactionId` has already been processed.
 
 ### 5.2 Withdraw Funds
 - **Endpoint:** `POST /api/transactions/withdraw`
@@ -200,8 +227,9 @@ For validation failures (`400 Bad Request`), the `errors` map contains field-spe
   ```
 - **Responses:**
   - `201 Created`: `TransactionResponse` JSON with `status: "SUCCESS"`.
+  - `400 Bad Request`: Invalid request (`InvalidTransactionException` or bean validation error).
   - `404 Not Found`: Account does not exist.
-  - `409 Conflict`: Duplicate transaction ID.
+  - `409 Conflict`: Account is `FROZEN`/`INACTIVE`, or duplicate transaction ID.
   - `422 Unprocessable Content`: Insufficient account balance.
 
 ### 5.3 Transfer Funds
@@ -222,9 +250,9 @@ For validation failures (`400 Bad Request`), the `errors` map contains field-spe
   - `amount`: BigDecimal (Required, positive, max 2 decimals)
 - **Responses:**
   - `201 Created`: `TransactionResponse` JSON with both source and destination account details.
-  - `400 Bad Request`: Source equals destination or account is frozen/inactive.
+  - `400 Bad Request`: Invalid request or `sourceAccountId` equals `destinationAccountId` (`InvalidTransactionException`).
   - `404 Not Found`: Either source or destination account does not exist.
-  - `409 Conflict`: Duplicate transaction ID.
+  - `409 Conflict`: Either account is `FROZEN`/`INACTIVE`, or duplicate transaction ID.
   - `422 Unprocessable Content`: Source account balance is insufficient.
 
 ---

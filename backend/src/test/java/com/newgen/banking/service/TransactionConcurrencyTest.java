@@ -11,16 +11,21 @@ import com.newgen.banking.entity.BankTransaction;
 import com.newgen.banking.entity.Customer;
 import com.newgen.banking.entity.TransactionStatus;
 import com.newgen.banking.entity.TransactionType;
+import com.newgen.banking.exception.DuplicateTransactionException;
 import com.newgen.banking.exception.InsufficientBalanceException;
 import com.newgen.banking.repository.AccountRepository;
 import com.newgen.banking.repository.BankTransactionRepository;
 import com.newgen.banking.repository.CustomerRepository;
+import com.newgen.banking.repository.FailedTransactionRepository;
+import com.newgen.banking.repository.TransactionAuditRepository;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -28,6 +33,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -75,17 +81,25 @@ class TransactionConcurrencyTest {
     private BankTransactionRepository bankTransactionRepository;
 
     @Autowired
+    private TransactionAuditRepository transactionAuditRepository;
+
+    @Autowired
+    private FailedTransactionRepository failedTransactionRepository;
+
+    @Autowired
     private TransactionTemplate transactionTemplate;
 
-    private Long testCustomerId;
-
     @BeforeEach
-    void setUp() {
-        // Clean up in FK order to avoid constraint violations between tests
+    @AfterEach
+    void setUpAndCleanUp() {
+        // Clean up in FK order so tests remain isolated and repeatable
         transactionTemplate.executeWithoutResult(status -> {
-            bankTransactionRepository.deleteAll();
+            transactionAuditRepository.deleteAllInBatch();
+            failedTransactionRepository.deleteAllInBatch();
+            bankTransactionRepository.deleteAllInBatch();
+            accountRepository.deleteAllInBatch();
+            customerRepository.deleteAllInBatch();
         });
-        // Keep customer and accounts seeded per test via helper
     }
 
     // ── Test 1: Concurrent deposits — no lost updates ─────────────────────────
@@ -193,8 +207,7 @@ class TransactionConcurrencyTest {
                 transactionService.deposit(
                         new DepositRequest(sharedTxId, accountId, new BigDecimal("100.00"), "dup test"));
                 successCount.incrementAndGet();
-            } catch (Exception ignored) {
-                // DuplicateTransactionException or DataIntegrityViolationException
+            } catch (DuplicateTransactionException | DataIntegrityViolationException ignored) {
                 rejectedCount.incrementAndGet();
             }
         });
@@ -225,12 +238,12 @@ class TransactionConcurrencyTest {
         try {
             // Thread A: transfer account1 → account2
             futures.add(executor.submit(() -> {
+                startLatch.await();
                 try {
-                    startLatch.await();
                     transactionService.transfer(
                             new TransferRequest(null, account1Id, account2Id, transferAmount, "A→B transfer"));
-                } catch (Exception e) {
-                    // Insufficient balance possible in some orderings — not a deadlock
+                } catch (InsufficientBalanceException ignored) {
+                    // Acceptable business rejection depending on execution order — never a deadlock
                 } finally {
                     doneLatch.countDown();
                 }
@@ -239,12 +252,12 @@ class TransactionConcurrencyTest {
 
             // Thread B: transfer account2 → account1
             futures.add(executor.submit(() -> {
+                startLatch.await();
                 try {
-                    startLatch.await();
                     transactionService.transfer(
                             new TransferRequest(null, account2Id, account1Id, transferAmount, "B→A transfer"));
-                } catch (Exception e) {
-                    // Insufficient balance possible in some orderings — not a deadlock
+                } catch (InsufficientBalanceException ignored) {
+                    // Acceptable business rejection depending on execution order — never a deadlock
                 } finally {
                     doneLatch.countDown();
                 }
@@ -254,6 +267,9 @@ class TransactionConcurrencyTest {
             startLatch.countDown(); // Fire both threads simultaneously
             boolean completed = doneLatch.await(15, TimeUnit.SECONDS);
             assertTrue(completed, "Deadlock detected: transfers did not complete within 15 seconds");
+            for (Future<?> future : futures) {
+                future.get();
+            }
 
         } finally {
             executor.shutdownNow();
@@ -265,6 +281,100 @@ class TransactionConcurrencyTest {
         BigDecimal total = balance1.add(balance2);
         assertEquals(0, new BigDecimal("2000.00").compareTo(total),
                 "Total money must be conserved. account1=" + balance1 + " account2=" + balance2);
+    }
+
+    // ── Test 6: Independent account pairs execute in parallel ────────────────
+
+    @Test
+    @DisplayName("Multiple independent account pairs transfer concurrently without interference")
+    void independentAccountPairs_ShouldTransferInParallelWithoutCrossContention() throws Exception {
+        Long a1 = createAccountWithBalance("1000.00");
+        Long a2 = createAccountWithBalance("500.00");
+        Long b1 = createAccountWithBalance("2000.00");
+        Long b2 = createAccountWithBalance("300.00");
+
+        Long[][] pairs = { { a1, a2 }, { b1, b2 } };
+        runConcurrently(2, i -> transactionService.transfer(
+                new TransferRequest(null, pairs[i][0], pairs[i][1], new BigDecimal("250.00"), "parallel pair " + i)));
+
+        assertEquals(0, new BigDecimal("750.00").compareTo(getBalance(a1)));
+        assertEquals(0, new BigDecimal("750.00").compareTo(getBalance(a2)));
+        assertEquals(0, new BigDecimal("1750.00").compareTo(getBalance(b1)));
+        assertEquals(0, new BigDecimal("550.00").compareTo(getBalance(b2)));
+    }
+
+    // ── Test 7: High-contention mixed operations conserve money ──────────────
+
+    @Test
+    @DisplayName("12 concurrent mixed deposits, withdrawals, and transfers conserve total balance")
+    void highContentionMixedOperations_ShouldConserveTotalBalanceWithoutNegativeBalances() throws Exception {
+        Long acct1 = createAccountWithBalance("5000.00");
+        Long acct2 = createAccountWithBalance("5000.00");
+        Long acct3 = createAccountWithBalance("5000.00");
+        Long[] accounts = { acct1, acct2, acct3 };
+
+        AtomicInteger succeededDeposits = new AtomicInteger(0);
+        AtomicInteger succeededWithdrawals = new AtomicInteger(0);
+
+        runConcurrently(12, i -> {
+            int mod = i % 3;
+            if (mod == 0) {
+                transactionService.deposit(new DepositRequest(null, accounts[i % 3], new BigDecimal("100.00"), "mix dep"));
+                succeededDeposits.incrementAndGet();
+            } else if (mod == 1) {
+                try {
+                    transactionService.withdraw(new WithdrawalRequest(null, accounts[i % 3], new BigDecimal("150.00"), "mix wdr"));
+                    succeededWithdrawals.incrementAndGet();
+                } catch (InsufficientBalanceException ignored) {
+                    // Acceptable under contention
+                }
+            } else {
+                try {
+                    transactionService.transfer(new TransferRequest(
+                            null, accounts[i % 3], accounts[(i + 1) % 3], new BigDecimal("200.00"), "mix trf"));
+                } catch (InsufficientBalanceException ignored) {
+                    // Acceptable under contention
+                }
+            }
+        });
+
+        BigDecimal b1 = getBalance(acct1);
+        BigDecimal b2 = getBalance(acct2);
+        BigDecimal b3 = getBalance(acct3);
+        assertTrue(b1.compareTo(BigDecimal.ZERO) >= 0);
+        assertTrue(b2.compareTo(BigDecimal.ZERO) >= 0);
+        assertTrue(b3.compareTo(BigDecimal.ZERO) >= 0);
+
+        BigDecimal expectedTotal = new BigDecimal("15000.00")
+                .add(new BigDecimal("100.00").multiply(BigDecimal.valueOf(succeededDeposits.get())))
+                .subtract(new BigDecimal("150.00").multiply(BigDecimal.valueOf(succeededWithdrawals.get())));
+        assertEquals(0, expectedTotal.compareTo(b1.add(b2).add(b3)),
+                "Total balance must match exact monetary conservation");
+    }
+
+    // ── Test 8: Concurrent failed transfers roll back cleanly & persist failure
+
+    @Test
+    @DisplayName("Concurrent insufficient-balance transfers leave balances unchanged and persist failures")
+    void concurrentFailedTransfers_ShouldRollbackBalancesAndPersistFailureRecords() throws Exception {
+        Long source = createAccountWithBalance("100.00");
+        Long dest = createAccountWithBalance("500.00");
+        AtomicInteger insufficientCount = new AtomicInteger(0);
+
+        runConcurrently(4, i -> {
+            try {
+                transactionService.transfer(new TransferRequest(
+                        "CONC-FAIL-TRF-" + i, source, dest, new BigDecimal("250.00"), "should fail"));
+            } catch (InsufficientBalanceException ignored) {
+                insufficientCount.incrementAndGet();
+            }
+        });
+
+        assertEquals(4, insufficientCount.get());
+        assertEquals(0, new BigDecimal("100.00").compareTo(getBalance(source)));
+        assertEquals(0, new BigDecimal("500.00").compareTo(getBalance(dest)));
+        assertEquals(4L, failedTransactionRepository.count());
+        assertEquals(4L, transactionAuditRepository.count());
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -353,6 +463,13 @@ class TransactionConcurrencyTest {
             startLatch.countDown(); // Fire all threads simultaneously
             boolean completed = doneLatch.await(20, TimeUnit.SECONDS);
             assertTrue(completed, "Deadlock or timeout: not all threads completed within 20 seconds");
+            for (Future<?> future : futures) {
+                try {
+                    future.get();
+                } catch (ExecutionException ex) {
+                    throw new AssertionError("Concurrent worker failed unexpectedly", ex.getCause());
+                }
+            }
 
         } finally {
             executor.shutdownNow();

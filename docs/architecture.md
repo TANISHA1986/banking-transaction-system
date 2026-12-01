@@ -11,20 +11,9 @@ The application will also include a transaction processing component to handle m
 
 ## 2. Main Components
 
-### 2.1 Frontend
+### 2.1 Frontend (Optional)
 
-The frontend will be developed using React.js and Tailwind CSS.
-
-It will provide an interface for performing banking operations and viewing account and transaction details.
-
-Main responsibilities:
-
-- Display customer and account information.
-- Submit deposit and withdrawal requests.
-- Submit fund transfer requests.
-- Display account balances.
-- Show transaction history and processing status.
-- Display validation errors and transaction results.
+The original assignment marks the frontend UI as optional; this repository delivers the complete backend REST APIs, database schema, reporting scripts, concurrency suite, and benchmarks (`frontend/` not built in this backend evaluation scope).
 
 ### 2.2 Backend
 

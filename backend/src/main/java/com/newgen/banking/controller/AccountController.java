@@ -2,12 +2,14 @@ package com.newgen.banking.controller;
 
 import com.newgen.banking.dto.AccountRequest;
 import com.newgen.banking.dto.AccountResponse;
+import com.newgen.banking.dto.AccountStatusUpdateRequest;
 import com.newgen.banking.dto.PagedResponse;
 import com.newgen.banking.service.AccountService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -58,5 +60,12 @@ public class AccountController {
     @GetMapping("/customer/{customerId}")
     public ResponseEntity<List<AccountResponse>> getAccountsByCustomerId(@PathVariable Long customerId) {
         return ResponseEntity.ok(accountService.getAccountsByCustomerId(customerId));
+    }
+
+    @PatchMapping("/{id}/status")
+    public ResponseEntity<AccountResponse> updateAccountStatus(
+            @PathVariable Long id,
+            @Valid @RequestBody AccountStatusUpdateRequest request) {
+        return ResponseEntity.ok(accountService.updateAccountStatus(id, request.status()));
     }
 }

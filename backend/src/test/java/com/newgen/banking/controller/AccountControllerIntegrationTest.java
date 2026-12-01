@@ -1,6 +1,8 @@
 package com.newgen.banking.controller;
 
 import com.newgen.banking.entity.Account;
+import com.newgen.banking.entity.AccountStatus;
+import com.newgen.banking.entity.AccountType;
 import com.newgen.banking.entity.Customer;
 import com.newgen.banking.repository.AccountRepository;
 import com.newgen.banking.repository.CustomerRepository;
@@ -20,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -184,6 +187,28 @@ class AccountControllerIntegrationTest {
         mockMvc.perform(get("/api/accounts/customer/999999"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.status").value(404));
+    }
+
+    @Test
+    void updateAccountStatus_ShouldPersistNewStatusInPostgreSQL() throws Exception {
+        Customer customer = saveCustomer("Tarun Bedi", "tarun.bedi@example.com");
+        Long seq = accountRepository.getNextAccountNumberSequence();
+        Account account = new Account();
+        account.setAccountNumber("NG" + seq);
+        account.setCustomer(customer);
+        account.setAccountType(AccountType.SAVINGS);
+        account.setBalance(new BigDecimal("1000.00"));
+        account.setStatus(AccountStatus.ACTIVE);
+        account = accountRepository.saveAndFlush(account);
+
+        mockMvc.perform(patch("/api/accounts/" + account.getId() + "/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"FROZEN\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("FROZEN"));
+
+        Account reloaded = accountRepository.findById(account.getId()).orElseThrow();
+        assertEquals(AccountStatus.FROZEN, reloaded.getStatus());
     }
 
     private Customer saveCustomer(String fullName, String email) {

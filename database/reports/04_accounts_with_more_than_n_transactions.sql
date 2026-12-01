@@ -2,8 +2,8 @@
 -- Report 4: Accounts with More Than N Transactions
 -- ============================================================================
 -- Description:
---   Identifies accounts whose total transaction count (incoming or outgoing)
---   exceeds a configurable threshold N (default: 10 in sample query).
+--   Identifies accounts whose total completed (SUCCESS) transaction count
+--   (incoming or outgoing) exceeds a configurable threshold N (default: 10 in sample query).
 --
 -- Tables Used:
 --   - accounts (id, account_number, account_type, balance, status, customer_id)
@@ -38,6 +38,7 @@ INNER JOIN customers c
 INNER JOIN bank_transactions bt
     ON bt.source_account_id = a.id
     OR bt.destination_account_id = a.id
+WHERE bt.status = 'SUCCESS'
 GROUP BY
     a.id,
     a.account_number,

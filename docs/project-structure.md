@@ -1,6 +1,13 @@
 # Project Structure
 
-This document describes the current repository layout of `banking-transaction-system` as of Day 3.
+This document describes the current repository layout of `banking-transaction-system`:
+- `backend/` — Spring Boot 4.2.0 + Maven backend (`com.newgen.banking`) containing `controller/`, `dto/`, `entity/`, `exception/`, `executor/`, `repository/`, `service/`, `resources/`, and unit/WebMVC/PostgreSQL integration/concurrency/benchmark tests under `src/test/`.
+- `database/ddl/` — Versioned PostgreSQL DDL scripts (`001_create_customers.sql`, `002_create_accounts.sql`, `003_create_transactions.sql`, `004_performance_indexes.sql`).
+- `database/seed/` — Idempotent seed data script (`seed_data.sql`).
+- `database/reports/` — Five analytical SQL reports (`01_top_10_accounts_by_volume.sql` through `05_customer_transaction_history.sql`).
+- `docs/` — Architecture, ER diagram, concurrency, idempotency, transaction management, thread-pool design, SQL performance analysis, API specification, structured logging samples, testing strategy, and completion checklist.
+
+See [diagrams/system-architecture.md](diagrams/system-architecture.md) for the live component diagram and [README.md](../README.md) for setup and execution instructions.
 
 ```text
 banking-transaction-system/

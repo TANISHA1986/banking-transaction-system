@@ -39,6 +39,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Reusable 50,000-transaction benchmark harness executing an identical deterministic
  * workload across configurable worker counts (1, 5, 10, 20) with bounded chunking,
  * live HikariCP pool sampling, and strict financial conservation verification.
+ *
+ * <h2>Fixed Workload Breakdown (per 200-transaction cycle)</h2>
+ * <ul>
+ *   <li>40.0% valid {@code DEPOSIT} (+10.00 across 10 ACTIVE accounts)</li>
+ *   <li>25.0% valid {@code WITHDRAWAL} (-5.00 across 10 ACTIVE accounts)</li>
+ *   <li>25.0% valid {@code TRANSFER} (3.00 between consecutive ACTIVE accounts)</li>
+ *   <li>5.0% insufficient-balance {@code WITHDRAWAL} (&rarr; {@code FAILED})</li>
+ *   <li>1.5% {@code INACTIVE} account {@code DEPOSIT} (&rarr; {@code REJECTED})</li>
+ *   <li>1.5% {@code FROZEN} account {@code WITHDRAWAL} (&rarr; {@code REJECTED})</li>
+ *   <li>2.0% non-existent account {@code TRANSFER} (&rarr; {@code REJECTED})</li>
+ * </ul>
+ *
+ * <h2>TPS Definitions</h2>
+ * <ul>
+ *   <li>{@code completedTps} = {@code (successful + failedOrBusinessRejected) * 1000.0 / elapsedMs}
+ *       (end-to-end processed transactions per second across all chunks)</li>
+ *   <li>{@code successfulTps} = {@code successful * 1000.0 / elapsedMs}
+ *       (successfully committed transactions per second, consistent with
+ *       {@link com.newgen.banking.dto.BatchTransactionResult#tps()})</li>
+ * </ul>
  */
 public class Benchmark50kHarness {
 
@@ -276,21 +296,21 @@ public class Benchmark50kHarness {
 
     public static void printComparisonTable(List<BenchmarkMetrics> allMetrics) {
         StringBuilder sb = new StringBuilder("\n");
-        sb.append("╔════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗\n");
-        sb.append("║                              50,000-TRANSACTION COMPARATIVE BENCHMARK SUMMARY                                         ║\n");
-        sb.append("╠═════════╦═══════════╦══════════╦═════════╦════════╦══════════╦══════════╦════════════╦═══════════════════════╦═════════╣\n");
-        sb.append("║ Workers ║ Submitted ║ Accepted ║ Success ║ Failed ║ Pool Rej ║ Time (s) ║ TPS (comp) ║ Hikari Peak(A/T/M/W)  ║ EndIdle ║\n");
-        sb.append("╠═════════╬═══════════╬══════════╬═════════╬════════╬══════════╬══════════╬════════════╬═══════════════════════╬═════════╣\n");
+        sb.append("╔═════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╗\n");
+        sb.append("║                                     50,000-TRANSACTION COMPARATIVE BENCHMARK SUMMARY                                                ║\n");
+        sb.append("╠═════════╦═══════════╦══════════╦═════════╦════════╦══════════╦══════════╦════════════╦════════════╦═══════════════════════╦═════════╣\n");
+        sb.append("║ Workers ║ Submitted ║ Accepted ║ Success ║ Failed ║ Pool Rej ║ Time (s) ║ TPS (comp) ║ TPS (succ) ║ Hikari Peak(A/T/M/W)  ║ EndIdle ║\n");
+        sb.append("╠═════════╬═══════════╬══════════╬═════════╬════════╬══════════╬══════════╬════════════╬════════════╬═══════════════════════╬═════════╣\n");
         for (BenchmarkMetrics m : allMetrics) {
             sb.append(String.format(
-                    "║ %7d ║ %9d ║ %8d ║ %7d ║ %6d ║ %8d ║ %8.2f ║ %10.2f ║ %3d / %3d / %3d / %3d ║ %7d ║%n",
+                    "║ %7d ║ %9d ║ %8d ║ %7d ║ %6d ║ %8d ║ %8.2f ║ %10.2f ║ %10.2f ║ %3d / %3d / %3d / %3d ║ %7d ║%n",
                     m.workerCount(), m.totalSubmitted(), m.accepted(), m.successful(),
                     m.failedOrBusinessRejected(), m.threadPoolRejected(), m.elapsedSeconds(),
-                    m.completedTps(), m.hikariPeakActive(), m.hikariPeakTotal(),
+                    m.completedTps(), m.successfulTps(), m.hikariPeakActive(), m.hikariPeakTotal(),
                     m.hikariMaxPoolSize(), m.hikariPeakAwaiting(), m.hikariEndIdle()
             ));
         }
-        sb.append("╚═════════╩═══════════╩══════════╩═════════╩════════╩══════════╩══════════╩════════════╩═══════════════════════╩═════════╝\n");
+        sb.append("╚═════════╩═══════════╩══════════╩═════════╩════════╩══════════╩══════════╩════════════╩════════════╩═══════════════════════╩═════════╝\n");
         for (BenchmarkMetrics m : allMetrics) {
             sb.append("  [").append(m.workerCount()).append("w] ").append(m.contentionObservation()).append("\n");
         }

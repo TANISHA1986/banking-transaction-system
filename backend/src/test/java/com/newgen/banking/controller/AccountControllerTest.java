@@ -26,6 +26,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -214,6 +215,43 @@ class AccountControllerTest {
         mockMvc.perform(get("/api/accounts/customer/999"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.status").value(404));
+    }
+
+    @Test
+    void updateAccountStatus_ShouldReturn200_WhenValid_AndMapValidationAnd404And405() throws Exception {
+        LocalDateTime now = LocalDateTime.of(2026, 11, 26, 10, 0);
+        AccountResponse frozen = new AccountResponse(
+                7L, "NG1000000007", 10L, "Aarav Sharma",
+                AccountType.SAVINGS, new BigDecimal("300.00"), AccountStatus.FROZEN, now, now);
+
+        when(accountService.updateAccountStatus(7L, AccountStatus.FROZEN)).thenReturn(frozen);
+        when(accountService.updateAccountStatus(404L, AccountStatus.INACTIVE))
+                .thenThrow(new AccountNotFoundException("Account not found with ID: 404"));
+
+        mockMvc.perform(patch("/api/accounts/7/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"FROZEN\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(7))
+                .andExpect(jsonPath("$.status").value("FROZEN"));
+
+        mockMvc.perform(patch("/api/accounts/7/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":null}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.validationErrors.status").exists());
+
+        mockMvc.perform(patch("/api/accounts/404/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"INACTIVE\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404));
+
+        mockMvc.perform(post("/api/accounts/7/status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"ACTIVE\"}"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.status").value(405));
     }
 
     private static AccountResponse buildResponse(

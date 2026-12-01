@@ -87,6 +87,7 @@ erDiagram
 **Indexes:**
 - `customers_pkey` on `(id)`
 - `customers_email_key` on `(email)` (Unique)
+- `uk_customers_email_lower` on `(LOWER(email))` (Unique, case-insensitive)
 - `idx_customers_full_name` on `(full_name)`
 
 ---
@@ -131,6 +132,7 @@ erDiagram
 
 **Integrity Checks:**
 - `chk_bank_transactions_distinct_accounts`: `source_account_id IS NULL OR destination_account_id IS NULL OR source_account_id <> destination_account_id`. Prevents transferring funds from an account to itself.
+- `chk_bank_transactions_success_accounts`: enforces valid account presence/nullability per `transaction_type` when `status = 'SUCCESS'`, while allowing missing-account `FAILED`/`REJECTED` audit records.
 
 **Indexes:**
 - `bank_transactions_pkey` on `(id)`

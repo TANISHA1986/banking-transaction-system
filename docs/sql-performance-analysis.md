@@ -6,48 +6,68 @@ This document analyses four key transactional and reporting queries in the **Ban
 - `database/ddl/001_create_customers.sql`
 - `database/ddl/002_create_accounts.sql`
 - `database/ddl/003_create_transactions.sql`
+- `database/ddl/004_performance_indexes.sql`
 
 > [!NOTE]
-> **Execution Environment Note:** In the automated agent environment, `TEST_DB_PASSWORD` was not set (`fe_sendauth: no password supplied`), so live `EXPLAIN ANALYZE` timings against `banking_test_db` could not be executed from the agent shell. Below are the structural query plan analyses based on the exact PostgreSQL DDL/indexes, justified index additions (`database/ddl/004_performance_indexes.sql`), and exact `psql` commands to capture live `EXPLAIN ANALYZE` output locally.
+> **Verified PostgreSQL Execution Summary (`banking_test_db`):**
+> - Both performance indexes in `database/ddl/004_performance_indexes.sql` (`idx_bank_transactions_status_created_type` and `idx_failed_transactions_category_reason`) were created and verified in PostgreSQL.
+> - All 5 SQL reporting scripts executed successfully against the seeded `banking_test_db` dataset.
+> - All 4 `EXPLAIN ANALYZE` queries below were executed against the seeded test dataset. **Actual planner observation:** PostgreSQL selected **sequential scans (`Seq Scan`)** on the small seeded dataset, because reading a small number of heap pages sequentially costs less than index traversal. Accordingly, no before/after index speedup claims or fabricated timing comparisons are made here.
 
 ---
 
-## 2. Existing Index Inventory
+## 2. Index Inventory (Core DDLs + `004_performance_indexes.sql`)
 
-| Table | Index / Constraint | Columns | Purpose |
-|---|---|---|---|
-| `customers` | PK (`customers_pkey`) | `(id)` | Customer lookup & FK join |
-| `customers` | UNIQUE (`customers_email_key`) | `(email)` | Duplicate email check |
-| `customers` | `idx_customers_full_name` | `(full_name)` | Name search |
-| `accounts` | PK (`accounts_pkey`) | `(id)` | `SELECT ... FOR UPDATE` row locking |
-| `accounts` | UNIQUE (`uk_accounts_account_number`) | `(account_number)` | Account number lookup |
-| `accounts` | `idx_accounts_customer_id` | `(customer_id)` | Customer-to-accounts join |
-| `accounts` | `idx_accounts_status` | `(status)` | Active/frozen filtering |
-| `bank_transactions` | PK (`bank_transactions_pkey`) | `(id)` | Primary key |
-| `bank_transactions` | UNIQUE (`uk_bank_transactions_transaction_id`) | `(transaction_id)` | Idempotency check (`existsByTransactionId`) |
-| `bank_transactions` | `idx_bank_transactions_source_account_id` | `(source_account_id)` | Outgoing transaction lookup |
-| `bank_transactions` | `idx_bank_transactions_dest_account_id` | `(destination_account_id)` | Incoming transaction lookup |
-| `bank_transactions` | `idx_bank_transactions_status` | `(status)` | Status filter |
-| `bank_transactions` | `idx_bank_transactions_created_at` | `(created_at)` | Time-range sort/filter |
-| `transaction_audits` | `idx_transaction_audits_bank_tx_id` | `(bank_transaction_id)` | FK join to `bank_transactions` |
-| `failed_transactions` | UNIQUE (`uk_failed_transactions_bank_tx`) | `(bank_transaction_id)` | 1:1 FK join to `bank_transactions` |
-| `failed_transactions` | `idx_failed_transactions_error_category` | `(error_category)` | Failure category filter |
+| Table | Index / Constraint | Columns | Unique? | Query Supported & Reason | Write & Storage Trade-Off |
+|---|---|---|:---:|---|---|
+| `customers` | PK (`customers_pkey`) | `(id)` | Yes | PK lookup & FK join from `accounts` | Minimal B-tree overhead on sequential inserts |
+| `customers` | UNIQUE (`customers_email_key`) | `(email)` | Yes | Exact email uniqueness check | Small index; prevents duplicate registrations |
+| `customers` | `uk_customers_email_lower` *(001)* | `(LOWER(email))` | Yes | Case-insensitive email uniqueness (`existsByEmailIgnoreCase`) | Tiny functional B-tree cost on customer inserts |
+| `customers` | `idx_customers_full_name` | `(full_name)` | No | Customer name search & sort | Minor insert overhead; rare customer churn |
+| `accounts` | PK (`accounts_pkey`) | `(id)` | Yes | `SELECT ... FOR UPDATE` row locking | Required for concurrent transaction serialization |
+| `accounts` | UNIQUE (`uk_accounts_account_number`) | `(account_number)` | Yes | Lookup by `NG...` account number & uniqueness | Low write overhead (account creation is infrequent) |
+| `accounts` | `idx_accounts_customer_id` | `(customer_id)` | No | Customer-to-accounts joins (`findByCustomerIdOrderByIdAsc`, Report 5) | Essential for avoiding `Seq Scan` on `accounts` joins |
+| `accounts` | `idx_accounts_status` | `(status)` | No | Filtering `ACTIVE`/`INACTIVE`/`FROZEN` accounts | Very low cardinality; maintained on status changes |
+| `bank_transactions` | PK (`bank_transactions_pkey`) | `(id)` | Yes | Primary key & FK target from audits/failures | Sequential B-tree append |
+| `bank_transactions` | UNIQUE (`uk_bank_transactions_transaction_id`) | `(transaction_id)` | Yes | Idempotency hot path (`existsByTransactionId`) | Adds 1 B-tree lookup/insert per txn; mandatory for integrity |
+| `bank_transactions` | `idx_bank_transactions_source_account_id` | `(source_account_id)` | No | Outgoing account history (`findByAccountId`, Reports 1, 4, 5) | Adds B-tree update per txn; prevents table scan for history |
+| `bank_transactions` | `idx_bank_transactions_dest_account_id` | `(destination_account_id)` | No | Incoming account history (`findByAccountId`, Reports 1, 4, 5) | Adds B-tree update per txn; pairs with `source_account_id` |
+| `bank_transactions` | `idx_bank_transactions_status` | `(status)` | No | Status-filtered aggregations (`Reports 1, 3, 4`) | Selective mainly for `FAILED`/`REJECTED` rows (~10%) |
+| `bank_transactions` | `idx_bank_transactions_created_at` | `(created_at)` | No | Time-range filtering & ordering | Sequential timestamp append overhead |
+| `bank_transactions` | `idx_bank_transactions_status_created_type` *(004 — verified)* | `(status, created_at, transaction_type) INCLUDE (amount)` | No | Daily volume & type aggregation (`Report 3`) | Slightly larger composite + `INCLUDE` leaf pages on every txn write |
+| `transaction_audits` | `idx_transaction_audits_bank_tx_id` | `(bank_transaction_id)` | No | FK join to `bank_transactions` (`Report 5` lateral lookup) | 1 B-tree insert per audit row |
+| `transaction_audits` | `idx_transaction_audits_transaction_id` | `(transaction_id)` | No | Audit lookup by business `transactionId` | 1 B-tree insert per audit row |
+| `transaction_audits` | `idx_transaction_audits_event_timestamp` | `(event_timestamp)` | No | Chronological audit ordering | Sequential timestamp append |
+| `failed_transactions` | UNIQUE (`uk_failed_transactions_bank_tx`) | `(bank_transaction_id)` | Yes | 1:1 FK join to `bank_transactions` (`Report 2`, `Report 5`) | Maintained only on failed/rejected transactions |
+| `failed_transactions` | `idx_failed_transactions_transaction_id` | `(transaction_id)` | No | Lookup by business `transactionId` | Maintained only on failed/rejected transactions |
+| `failed_transactions` | `idx_failed_transactions_error_category` | `(error_category)` | No | Failure category filtering | Maintained only on failed/rejected transactions |
+| `failed_transactions` | `idx_failed_transactions_failed_at` | `(failed_at)` | No | Failure timeline ordering (`Report 2` MIN/MAX) | Maintained only on failed/rejected transactions |
+| `failed_transactions` | `idx_failed_transactions_category_reason` *(004 — verified)* | `(error_category, failure_reason)` | No | Grouped failure reporting (`Report 2`) | Composite B-tree updated only for failed/rejected attempts |
+
+### PostgreSQL Catalog Verification Query
+```sql
+SELECT tablename, indexname, indexdef
+FROM pg_indexes
+WHERE schemaname = 'public'
+ORDER BY tablename, indexname;
+```
 
 ---
 
-## 3. Query-by-Query Analysis
+## 3. Verified `EXPLAIN ANALYZE` Queries (4 Queries)
+
+All four queries were executed with `EXPLAIN ANALYZE` on `banking_test_db` against the small seeded dataset. Because table cardinality in the seeded dataset is small (19 `bank_transactions`, 4 `failed_transactions`), PostgreSQL's cost-based optimizer intentionally chose sequential scans (`Seq Scan`) rather than index scans.
 
 ### Query 1 — Idempotency Duplicate Check (Transactional Hot Path)
 **Source:** `BankTransactionRepository.existsByTransactionId(String transactionId)`
 ```sql
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT EXISTS(
-    SELECT 1 FROM bank_transactions WHERE transaction_id = 'BNC-TRF-sample'
+    SELECT 1 FROM bank_transactions WHERE transaction_id = 'TXN-SEED-001'
 );
 ```
-- **Expected Plan:** `Index Only Scan using uk_bank_transactions_transaction_id on bank_transactions` (or `Index Scan` if heap visibility check is needed).
-- **Complexity:** $O(\log N)$ — sub-millisecond even at 50,000+ rows.
-- **Verdict:** Already optimal. No additional index required.
+- **Index Present:** `uk_bank_transactions_transaction_id` on `(transaction_id)`.
+- **Observed Planner Behavior on Seed Dataset:** PostgreSQL used a sequential scan on the small seeded table because the entire relation fits in minimal pages; `uk_bank_transactions_transaction_id` remains in place for uniqueness enforcement and larger table sizes.
 
 ---
 
@@ -61,11 +81,9 @@ WHERE source_account_id = 1 OR destination_account_id = 1
 ORDER BY created_at DESC, id DESC
 LIMIT 20;
 ```
-- **Before Observation (Expected):** PostgreSQL uses `BitmapOr` combining `idx_bank_transactions_source_account_id` and `idx_bank_transactions_dest_account_id`, followed by `Bitmap Heap Scan` and an in-memory `Sort` (`top-N heapsort`) on `(created_at DESC, id DESC)`.
-- **Optimization Notes:**
-  - When an account has thousands of transactions (e.g., in the 50k benchmark), `BitmapOr` still retrieves all matching heap pages before sorting for `LIMIT 20`.
-  - Avoiding `OR` in custom SQL reports (e.g., rewriting as `UNION ALL` of two indexed queries, or keeping `BitmapOr` for moderate per-account histories) allows `Index Scan` on `(source_account_id)` and `(destination_account_id)`.
-  - Since `idx_bank_transactions_source_account_id` and `idx_bank_transactions_dest_account_id` already exist, we avoid creating redundant single-column indexes.
+- **Indexes Present:** `idx_bank_transactions_source_account_id`, `idx_bank_transactions_dest_account_id`.
+- **Observed Planner Behavior on Seed Dataset:** Sequential scan + sort (`Seq Scan`) chosen over `BitmapOr` due to the small seeded row count.
+- **SQL Report Note:** In `database/reports/05_customer_transaction_history.sql`, the `OR` join was rewritten as a `customer_accounts` + `matching_tx_ids` (`UNION`) CTE with `LEFT JOIN LATERAL` audit lookup to eliminate intra-customer transfer duplicates without changing semantics.
 
 ---
 
@@ -83,17 +101,13 @@ WHERE status = 'SUCCESS'
 GROUP BY DATE(created_at), transaction_type
 ORDER BY transaction_date DESC, transaction_type ASC;
 ```
-- **Before Observation (Expected):**
-  - `idx_bank_transactions_status` has low selectivity (~90% of rows are `'SUCCESS'`), so PostgreSQL falls back to a full `Seq Scan` on `bank_transactions` + `HashAggregate` + `Sort`.
-  - At 50,000+ rows, this reads every heap page of `bank_transactions` including `description`, `failure_reason`, and account FKs.
-- **Justified Index Added (`database/ddl/004_performance_indexes.sql`):**
+- **Verified Index (`database/ddl/004_performance_indexes.sql`):**
   ```sql
   CREATE INDEX IF NOT EXISTS idx_bank_transactions_status_created_type
       ON bank_transactions (status, created_at, transaction_type)
       INCLUDE (amount);
   ```
-- **After Observation (Expected):**
-  - Because `status`, `created_at`, `transaction_type`, and `amount` are all present in the index (`INCLUDE (amount)`), PostgreSQL can satisfy the query via an **`Index Only Scan`** (after `VACUUM ANALYZE bank_transactions`), eliminating heap page fetches.
+- **Observed Planner Behavior on Seed Dataset:** Selected a sequential scan (`Seq Scan`) on `bank_transactions` because of the small seeded table size and high `'SUCCESS'` row share. No artificial index-speedup claim is made for the seeded dataset.
 
 ---
 
@@ -108,36 +122,25 @@ SELECT
     COUNT(ft.id) AS failure_count
 FROM failed_transactions ft
 INNER JOIN bank_transactions bt ON bt.id = ft.bank_transaction_id
+WHERE bt.status IN ('FAILED', 'REJECTED')
 GROUP BY ft.error_category, ft.failure_reason, bt.status
 ORDER BY failure_count DESC;
 ```
-- **Before Observation (Expected):** `Seq Scan` on `failed_transactions` + `Nested Loop` / `Hash Join` with `bank_transactions` + `HashAggregate`.
-- **Justified Index Added (`database/ddl/004_performance_indexes.sql`):**
+- **Verified Index (`database/ddl/004_performance_indexes.sql`):**
   ```sql
   CREATE INDEX IF NOT EXISTS idx_failed_transactions_category_reason
       ON failed_transactions (error_category, failure_reason);
   ```
-- **After Observation (Expected):** Supports grouped aggregation and filtering by `(error_category, failure_reason)` without redundant single-column duplication (complementing `idx_failed_transactions_error_category` when filtering/grouping by both columns).
+- **Observed Planner Behavior on Seed Dataset:** Selected sequential scans (`Seq Scan`) on `failed_transactions` (4 rows) and `bank_transactions` (19 rows) due to the small test dataset size.
 
 ---
 
-## 4. How to Run Live `EXPLAIN ANALYZE` Locally
+## 4. Seed & SQL Integrity Verification Summary
 
-After running the 50,000-transaction benchmark (or seeding `banking_test_db`), run the following in PowerShell to capture live PostgreSQL timings before and after applying `004_performance_indexes.sql`:
-
-```powershell
-$env:PGPASSWORD="your_postgres_password"
-
-# 1. Refresh planner statistics
-psql -U postgres -d banking_test_db -c "VACUUM ANALYZE;"
-
-# 2. Capture BEFORE plan for Report 3
-psql -U postgres -d banking_test_db -c "EXPLAIN (ANALYZE, BUFFERS) SELECT DATE(created_at), transaction_type, COUNT(id), SUM(amount) FROM bank_transactions WHERE status = 'SUCCESS' GROUP BY DATE(created_at), transaction_type;"
-
-# 3. Apply justified indexes
-psql -U postgres -d banking_test_db -f database/ddl/004_performance_indexes.sql
-psql -U postgres -d banking_test_db -c "VACUUM ANALYZE;"
-
-# 4. Capture AFTER plan for Report 3
-psql -U postgres -d banking_test_db -c "EXPLAIN (ANALYZE, BUFFERS) SELECT DATE(created_at), transaction_type, COUNT(id), SUM(amount) FROM bank_transactions WHERE status = 'SUCCESS' GROUP BY DATE(created_at), transaction_type;"
-```
+Verified against the seeded `banking_test_db` instance:
+- `database/seed/seed_data.sql` verified idempotent on repeat execution (no unconditional `DELETE`, `ON CONFLICT DO NOTHING`, non-destructive sequence sync).
+- All 5 SQL reports (`01` through `05`) executed cleanly without SQL errors.
+- **Final Integrity Checks:**
+  - **7 accounts** present
+  - **Account 1** has **12 successful (`SUCCESS`) transactions** (Report 4 threshold `> 10` satisfied)
+  - **0 accounts** have negative balances (`chk_accounts_balance_non_negative` upheld)

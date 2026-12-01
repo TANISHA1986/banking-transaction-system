@@ -38,7 +38,7 @@ flowchart TD
 
 ## 3. Tier 1: Application-Level Duplicate Checking
 
-In [TransactionService.java](file:///c:/Users/XPS/Documents/Newgen-Project/banking-transaction-system/backend/src/main/java/com/newgen\banking\service\TransactionService.java#L334-L353):
+In [TransactionService.java](../backend/src/main/java/com/newgen/banking/service/TransactionService.java):
 
 ```java
 private String resolveUniqueTransactionId(String rawTransactionId) {
@@ -48,14 +48,16 @@ private String resolveUniqueTransactionId(String rawTransactionId) {
     } else {
         transactionId = rawTransactionId.trim();
         if (transactionId.isEmpty()) {
-            throw new IllegalArgumentException("Transaction ID must not be blank");
+            throw new InvalidTransactionException("Transaction ID must not be blank");
         }
         if (transactionId.length() > 64) {
-            throw new IllegalArgumentException("Transaction ID cannot exceed 64 characters");
+            throw new InvalidTransactionException("Transaction ID cannot exceed 64 characters");
         }
     }
-    // Fast-path lookup
+    // Fast-path check (not atomic — the DB unique constraint is the real guard)
     if (bankTransactionRepository.existsByTransactionId(transactionId)) {
+        MDC.put("txId", transactionId);
+        log.warn("Duplicate transaction rejected result=REJECTED errorCategory=DUPLICATE_TRANSACTION");
         throw new DuplicateTransactionException(
                 "Duplicate transaction request rejected for transactionId: " + transactionId);
     }
@@ -80,23 +82,31 @@ CONSTRAINT uk_bank_transactions_transaction_id UNIQUE (transaction_id)
 In high-concurrency scenarios, two requests with the identical transaction ID might pass the `existsByTransactionId()` check simultaneously before either has committed. The database unique constraint is the final authority.
 
 ### 4.2 Safe Exception Translation
-When PostgreSQL raises a unique constraint violation, Spring wraps it in a `DataIntegrityViolationException`. In [TransactionRecordingService.java](file:///c:/Users/XPS/Documents/Newgen-Project/banking-transaction-system/backend/src/main/java/com/newgen/banking/service/TransactionRecordingService.java#L111-L125), we inspect the exception to distinguish duplicate IDs from unrelated database errors:
+When PostgreSQL raises a unique constraint violation, Spring wraps it in a `DataIntegrityViolationException`. In [TransactionRecordingService.java](../backend/src/main/java/com/newgen/banking/service/TransactionRecordingService.java), we inspect `ex.getMostSpecificCause()` (and fallback message/cause text) to distinguish duplicate IDs from unrelated database errors.
 
 ```java
 private BankTransaction saveBankTransaction(BankTransaction tx) {
     try {
         return bankTransactionRepository.save(tx);
     } catch (DataIntegrityViolationException ex) {
-        String msg = ex.getMessage() != null ? ex.getMessage().toLowerCase() : "";
-        if (ex.getCause() != null && ex.getCause().getMessage() != null) {
-            msg += " " + ex.getCause().getMessage().toLowerCase();
-        }
-        if (msg.contains("transaction_id") || msg.contains("uk_bank_transactions_transaction_id")) {
+        if (isDuplicateTransactionViolation(ex)) {
             throw new DuplicateTransactionException(
                     "Duplicate transaction request rejected for transactionId: " + tx.getTransactionId(), ex);
         }
-        throw ex; // Re-throw unrelated violations (e.g. FK violations) as 500/DB errors
+        throw ex;
     }
+}
+
+private static boolean isDuplicateTransactionViolation(DataIntegrityViolationException ex) {
+    Throwable specific = ex.getMostSpecificCause();
+    String specificMsg = specific != null && specific.getMessage() != null
+            ? specific.getMessage().toLowerCase()
+            : "";
+    String topMsg = ex.getMessage() != null ? ex.getMessage().toLowerCase() : "";
+    return specificMsg.contains("uk_bank_transactions_transaction_id")
+            || specificMsg.contains("transaction_id")
+            || topMsg.contains("uk_bank_transactions_transaction_id")
+            || topMsg.contains("transaction_id");
 }
 ```
 
@@ -107,7 +117,7 @@ private BankTransaction saveBankTransaction(BankTransaction tx) {
 
 ## 5. Automated Test Evidence
 
-In [TransactionConcurrencyTest.java](file:///c:/Users/XPS/Documents/Newgen-Project/banking-transaction-system/backend/src/test/java/com/newgen/banking/service/TransactionConcurrencyTest.java#L180-L205):
+In [TransactionConcurrencyTest.java](../backend/src/test/java/com/newgen/banking/service/TransactionConcurrencyTest.java):
 
 ```java
 @Test

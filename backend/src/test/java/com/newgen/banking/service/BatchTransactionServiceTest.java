@@ -7,6 +7,9 @@ import com.newgen.banking.dto.BatchTransactionResult;
 import com.newgen.banking.dto.TransactionResponse;
 import com.newgen.banking.entity.TransactionStatus;
 import com.newgen.banking.entity.TransactionType;
+import com.newgen.banking.exception.AccountNotFoundException;
+import com.newgen.banking.exception.DuplicateTransactionException;
+import com.newgen.banking.exception.InactiveAccountException;
 import com.newgen.banking.exception.InsufficientBalanceException;
 import com.newgen.banking.executor.TaskRejectedException;
 import com.newgen.banking.executor.TransactionThreadPoolExecutor;
@@ -449,11 +452,87 @@ class BatchTransactionServiceTest {
             assertEquals(0, result.failed());
             assertTrue(result.results().stream().allMatch(r ->
                     r.status() == TransactionStatus.REJECTED
-                            && r.failureReason().contains("thread pool saturated")));
+                            && r.failureReason().contains("Thread pool saturated:")));
             org.mockito.Mockito.verifyNoInteractions(mockTxService);
         } finally {
             releaseBlockers.countDown();
             tinyPool.stop();
         }
+    }
+
+    @Test
+    @DisplayName("Business REJECTED outcomes count as accepted and failed, distinct from executor pool rejections")
+    void processBatch_ShouldDistinguishBusinessRejectedFromPoolRejected() {
+        TransactionResponse okResponse = successResponse("TXN-OK", TransactionType.DEPOSIT, new BigDecimal("100.00"));
+        TransactionResponse businessRejectedResponse = new TransactionResponse(
+                2L, "TXN-BIZ-REJ", TransactionType.WITHDRAWAL, new BigDecimal("50.00"),
+                2L, "NG1000000002", null, null,
+                TransactionStatus.REJECTED, null, "Account NG1000000002 is FROZEN",
+                LocalDateTime.now());
+
+        List<BatchTransactionItem> items = List.of(
+                new BatchTransactionItem("TXN-OK", TransactionType.DEPOSIT, null, 1L, new BigDecimal("100.00"), null),
+                new BatchTransactionItem("TXN-BIZ-REJ", TransactionType.WITHDRAWAL, 2L, null, new BigDecimal("50.00"), null),
+                new BatchTransactionItem("TXN-BIZ-FAIL", TransactionType.WITHDRAWAL, 1L, null, new BigDecimal("9999.00"), null),
+                new BatchTransactionItem("TXN-POOL-REJ", TransactionType.DEPOSIT, null, 1L, new BigDecimal("25.00"), null)
+        );
+        BatchTransactionRequest request = new BatchTransactionRequest("BATCH-REJ-CLASS", items);
+
+        when(executor.getCorePoolSize()).thenReturn(4);
+        when(executor.getQueueCapacity()).thenReturn(100);
+        when(executor.submit(any()))
+                .thenReturn(completedFuture(okResponse))
+                .thenReturn(completedFuture(businessRejectedResponse))
+                .thenReturn(failingFuture(new InsufficientBalanceException("Insufficient balance")))
+                .thenThrow(new TaskRejectedException("Queue full"));
+
+        BatchTransactionResult result = batchService.processBatch(request);
+
+        assertEquals(4, result.totalSubmitted());
+        assertEquals(3, result.accepted());
+        assertEquals(1, result.rejected());
+        assertEquals(1, result.successful());
+        assertEquals(2, result.failed());
+        assertEquals(result.totalSubmitted(), result.accepted() + result.rejected());
+        assertEquals(result.accepted(), result.successful() + result.failed());
+
+        assertEquals(TransactionStatus.SUCCESS, result.results().get(0).status());
+        assertEquals(TransactionStatus.REJECTED, result.results().get(1).status());
+        assertEquals("Account NG1000000002 is FROZEN", result.results().get(1).failureReason());
+        assertEquals(TransactionStatus.FAILED, result.results().get(2).status());
+        assertEquals(TransactionStatus.REJECTED, result.results().get(3).status());
+        assertTrue(result.results().get(3).failureReason().contains("Thread pool saturated:"));
+    }
+
+    @Test
+    @DisplayName("Thrown InactiveAccountException, AccountNotFoundException, and DuplicateTransactionException classify item status as REJECTED")
+    void processBatch_ShouldClassifyDomainRejectionsAsRejectedAndInsufficientBalanceAsFailed() {
+        List<BatchTransactionItem> items = List.of(
+                new BatchTransactionItem("TXN-INACT", TransactionType.DEPOSIT, null, 6L, new BigDecimal("50.00"), null),
+                new BatchTransactionItem("TXN-MISS", TransactionType.WITHDRAWAL, 999L, null, new BigDecimal("50.00"), null),
+                new BatchTransactionItem("TXN-DUP", TransactionType.DEPOSIT, null, 1L, new BigDecimal("50.00"), null),
+                new BatchTransactionItem("TXN-NSF", TransactionType.WITHDRAWAL, 1L, null, new BigDecimal("5000.00"), null)
+        );
+        BatchTransactionRequest request = new BatchTransactionRequest("BATCH-ERR-CLASS", items);
+
+        when(executor.getCorePoolSize()).thenReturn(4);
+        when(executor.getQueueCapacity()).thenReturn(100);
+        when(executor.submit(any()))
+                .thenReturn(failingFuture(new InactiveAccountException("Account is FROZEN")))
+                .thenReturn(failingFuture(new AccountNotFoundException("Account not found")))
+                .thenReturn(failingFuture(new DuplicateTransactionException("Duplicate TXN")))
+                .thenReturn(failingFuture(new InsufficientBalanceException("Insufficient balance")));
+
+        BatchTransactionResult result = batchService.processBatch(request);
+
+        assertEquals(4, result.totalSubmitted());
+        assertEquals(4, result.accepted());
+        assertEquals(0, result.rejected());
+        assertEquals(0, result.successful());
+        assertEquals(4, result.failed());
+        assertEquals(TransactionStatus.REJECTED, result.results().get(0).status());
+        assertEquals(TransactionStatus.REJECTED, result.results().get(1).status());
+        assertEquals(TransactionStatus.REJECTED, result.results().get(2).status());
+        assertEquals(TransactionStatus.FAILED, result.results().get(3).status());
     }
 }

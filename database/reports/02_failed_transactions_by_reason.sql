@@ -29,6 +29,7 @@ SELECT
 FROM failed_transactions ft
 INNER JOIN bank_transactions bt
     ON bt.id = ft.bank_transaction_id
+WHERE bt.status IN ('FAILED', 'REJECTED')
 GROUP BY
     ft.error_category,
     ft.failure_reason,

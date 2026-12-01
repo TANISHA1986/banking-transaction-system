@@ -190,8 +190,8 @@ The endpoint always returns `200 OK` with a full summary — individual transact
 | Status | Meaning |
 |---|---|
 | `SUCCESS` | Transaction processed; balance(s) updated |
-| `FAILED` | Business rule rejected it (e.g. insufficient balance) — balance unchanged |
-| `REJECTED` | Thread pool saturated; task was never queued — balance unchanged |
+| `FAILED` | Business failure (e.g. insufficient balance), timeout, cancellation, or unexpected execution error — balance unchanged |
+| `REJECTED` | Domain rejection (`InactiveAccountException`, `AccountNotFoundException`, `DuplicateTransactionException`, `InvalidTransactionException`) or thread-pool queue saturation (`TaskRejectedException`) — balance unchanged |
 
 ---
 
@@ -201,14 +201,14 @@ The endpoint always returns `200 OK` with a full summary — individual transact
 > **50,000+ Comparative Benchmark (`StressBenchmark50kTest` + `Benchmark50kHarness`):**
 > Runs an identical deterministic 50,000-transaction workload (40% deposit, 25% withdrawal, 25% transfer, 5% insufficient-balance failure, 1.5% inactive account, 1.5% frozen account, 2% non-existent account) across **1, 5, 10, and 20 workers** against `banking_test_db` using controlled 250-item chunks (`queueCapacity = 500`) so 50,000 tasks/futures are never held in memory simultaneously.
 >
-> **Status in Current Environment:** **PENDING** local PostgreSQL execution (`psql` / PostgreSQL on port `5432` is not available in this workspace). No synthetic or estimated benchmark numbers are reported here.
+> **Phase 3 Measured Summary (`banking_test_db`):** Every worker configuration executed **50,000** submissions (**45,000** successful, **5,000** expected business failures, **0** thread-pool rejections).
 
-| Workers | Submitted | Accepted | Successful | Failed / Biz-Rejected | Pool Rejected | Elapsed Time (s) | TPS (Completed/s) | HikariCP (Active / Idle / Total / Max) | Contention Notes |
-|---|---|---|---|---|---|---|---|---|---|
-| 1 | 50,000 | *Pending DB run* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | Single-worker baseline (no inter-thread row contention) |
-| 5 | 50,000 | *Pending DB run* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | Parallel execution across 10 shared accounts |
-| 10 | 50,000 | *Pending DB run* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | Matches 10 active accounts; moderate `FOR UPDATE` contention |
-| 20 | 50,000 | *Pending DB run* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | *Pending* | High lock serialization on 10 accounts; HikariCP max=30 |
+| Workers | Submitted | Successful | Expected Business Failures | Pool Rejected | TPS (Completed/s) | Contention Notes |
+|---|---|---|---|---|---|---|
+| **1** | 50,000 | 45,000 | 5,000 | 0 | **369.61** | Single-worker baseline (no inter-thread row contention) |
+| **5** | 50,000 | 45,000 | 5,000 | 0 | **752.66** | Parallel execution across 10 shared accounts |
+| **10** | 50,000 | 45,000 | 5,000 | 0 | **819.09** | Matches 10 active accounts; peak measured throughput |
+| **20** | 50,000 | 45,000 | 5,000 | 0 | **800.82** | Row-lock serialization on 10 shared accounts reduces throughput below 10 workers (20 < HikariCP max=30) |
 
 > [!TIP]
 > Run the 50,000-transaction comparative benchmark locally (PowerShell):

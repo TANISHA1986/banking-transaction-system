@@ -127,7 +127,7 @@ transaction — leaving no audit trail.
 ### The Solution: `TransactionRecordingService`
 
 A separate Spring bean (`TransactionRecordingService`) uses
-`@Transactional(propagation = Propagation.REQUIRES_NEW)` for every record write.
+`@Transactional(propagation = Propagation.REQUIRED)` for `recordSuccess` (committing atomically with the balance update) and `@Transactional(propagation = Propagation.REQUIRES_NEW)` for `recordFailure` so failure/audit records survive outer rollback.
 
 ```
 Outer transaction (TransactionService):
@@ -135,14 +135,14 @@ Outer transaction (TransactionService):
   2. Run business logic
   3. If failure detected:
        a. Call recorder.recordFailure(...)
-          → REQUIRES_NEW: opens its own transaction, writes audit+failure, commits
+          → REQUIRES_NEW: opens its own transaction, writes tx+audit+failure, commits
        b. Throw the business exception
        c. Outer transaction rolls back (releases the lock)
   4. If success:
        a. Mutate balance, save account
        b. Call recorder.recordSuccess(...)
-          → REQUIRES_NEW: writes audit, commits
-       c. Outer transaction commits
+          → REQUIRED: joins outer transaction, writes tx+audit
+       c. Outer transaction commits atomically (releases the lock)
 ```
 
 This guarantees **every attempted transaction is permanently logged**, even when
@@ -175,6 +175,9 @@ The `TransactionConcurrencyTest` integration test class (runs against
 | `mandatoryRaceCondition_ExactlyOneWithdrawalShouldSucceed` (×5) | 2 | Simultaneous ₹7,000 and ₹5,000 withdrawals on ₹10,000 balance: exactly 1 succeeds |
 | `concurrentDuplicateTransactionIds_ShouldAllowOnlyOne` | 3 | Only 1 duplicate ID accepted |
 | `oppositeDirectionTransfers_ShouldCompleteWithoutDeadlock` | 2 | No deadlock on A→B + B→A transfers |
+| `independentAccountPairs_ShouldTransferInParallelWithoutCrossContention` | 2 | Parallel transfers across independent pairs conserve balances |
+| `highContentionMixedOperations_ShouldConserveTotalBalanceWithoutNegativeBalances` | 12 | Mixed concurrent deposits/withdrawals/transfers preserve conservation |
+| `concurrentFailedTransfers_ShouldRollbackBalancesAndPersistFailureRecords` | 4 | Concurrent failed transfers leave balances intact and persist failure/audit rows |
 
 ---
 
@@ -192,7 +195,7 @@ TransactionService.deposit/withdraw/transfer()
     │
     ├── accountRepository.findByIdForUpdate(id)
     │       └── SELECT a FROM Account a WHERE a.id = :id FOR UPDATE
-    │               [PostgreSQL holds exclusive row lock here]
+    │               [PostgreSQL holds row lock here]
     │
     ├── Business validation (status, balance)
     │       └── on failure → recorder.recordFailure() [REQUIRES_NEW]
@@ -201,9 +204,9 @@ TransactionService.deposit/withdraw/transfer()
     │
     ├── Balance mutation + accountRepository.save()
     │
-    └── recorder.recordSuccess() [REQUIRES_NEW]
-            └── writes BankTransaction + TransactionAudit, commits
-            └── outer tx commits → lock released
+    └── recorder.recordSuccess() [REQUIRED]
+            └── writes BankTransaction + TransactionAudit in outer tx
+            └── outer tx commits atomically → lock released
 ```
 
 ---

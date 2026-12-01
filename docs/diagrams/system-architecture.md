@@ -17,8 +17,7 @@ flowchart TD
     subgraph ControllerLayer ["2. Web & REST Controller Layer"]
         CUST_CTRL["CustomerController<br/><code>/api/customers</code>"]
         ACCT_CTRL["AccountController<br/><code>/api/accounts</code>"]
-        TXN_CTRL["TransactionController<br/><code>/api/transactions</code>"]
-        BATCH_CTRL["BatchTransactionController<br/><code>/api/transactions/batch</code>"]
+        TXN_CTRL["TransactionController<br/><code>/api/transactions</code> &amp; <code>/api/transactions/batch</code>"]
         HEALTH_CTRL["HealthController<br/><code>/api/v1/health</code>"]
         VAL_ADVICE["GlobalExceptionHandler<br/><code>@RestControllerAdvice</code>"]
     end
@@ -56,16 +55,15 @@ flowchart TD
     end
 
     %% Invocations
-    HTTP_CLIENT -->|HTTP POST/GET| CUST_CTRL
-    HTTP_CLIENT -->|HTTP POST/GET| ACCT_CTRL
+    HTTP_CLIENT -->|HTTP POST/GET/PATCH| CUST_CTRL
+    HTTP_CLIENT -->|HTTP POST/GET/PATCH| ACCT_CTRL
     HTTP_CLIENT -->|HTTP POST/GET| TXN_CTRL
-    HTTP_CLIENT -->|HTTP POST| BATCH_CTRL
     HTTP_CLIENT -->|HTTP GET| HEALTH_CTRL
 
     CUST_CTRL --> CUST_SRV
     ACCT_CTRL --> ACCT_SRV
     TXN_CTRL --> TXN_SRV
-    BATCH_CTRL --> BATCH_SRV
+    TXN_CTRL --> BATCH_SRV
 
     BATCH_SRV -->|Submit Callable Tasks| POOL_EXEC
     POOL_EXEC -->|Enqueue| WORKER_QUEUE
@@ -142,7 +140,7 @@ sequenceDiagram
         RecSrv-->>TxnSrv: BankTransaction
         deactivate RecSrv
         TxnSrv-->>Ctrl: throw InsufficientBalanceException / InactiveAccountException
-        Ctrl-->>Client: 422 Unprocessable Content / 400 Bad Request
+        Ctrl-->>Client: 422 Unprocessable Content / 409 Conflict
     else Balance Sufficient & Accounts Active
         Note over TxnSrv: 4. Mutate Balances: src.debit(amount), dst.credit(amount)
         TxnSrv->>AcctRepo: save(src)

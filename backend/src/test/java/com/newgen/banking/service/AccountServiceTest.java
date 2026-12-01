@@ -236,6 +236,30 @@ class AccountServiceTest {
         assertThrows(IllegalArgumentException.class, () -> accountService.getAllAccounts(0, 10, "unknownField", "asc"));
     }
 
+    @Test
+    void updateAccountStatus_ShouldLockUpdateAndReturnUpdatedStatus() {
+        Customer customer = buildCustomer(1L, "Aarav Sharma");
+        Account account = buildAccount(5L, "NG1000000005", customer, AccountType.SAVINGS, new BigDecimal("500.00"));
+        when(accountRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(account));
+        when(accountRepository.save(any(Account.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        AccountResponse response = accountService.updateAccountStatus(5L, AccountStatus.FROZEN);
+
+        assertEquals(AccountStatus.FROZEN, response.status());
+        assertEquals(AccountStatus.FROZEN, account.getStatus());
+        verify(accountRepository).save(account);
+    }
+
+    @Test
+    void updateAccountStatus_ShouldValidateInputsAndThrowWhenAccountMissing() {
+        assertThrows(IllegalArgumentException.class, () -> accountService.updateAccountStatus(0L, AccountStatus.FROZEN));
+        assertThrows(IllegalArgumentException.class, () -> accountService.updateAccountStatus(1L, null));
+
+        when(accountRepository.findByIdForUpdate(99L)).thenReturn(Optional.empty());
+        assertThrows(AccountNotFoundException.class, () -> accountService.updateAccountStatus(99L, AccountStatus.INACTIVE));
+        verify(accountRepository, never()).save(any());
+    }
+
     private static Customer buildCustomer(Long id, String fullName) {
         Customer customer = new Customer();
         customer.setId(id);

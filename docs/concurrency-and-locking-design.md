@@ -53,7 +53,7 @@ If two threads transfer between Account 10 and Account 20 in opposite directions
 - **Result:** Classical Coffman circular-wait condition $\to$ PostgreSQL deadlock detected.
 
 ### 4.2 The Sorted Lock Solution
-In [TransactionService.java](file:///c:/Users/XPS/Documents/Newgen-Project/banking-transaction-system/backend/src/main/java/com/newgen/banking/service/TransactionService.java#L208-L215), lock acquisition order is strictly sorted by ascending primary key ID:
+In [TransactionService.java](../backend/src/main/java/com/newgen/banking/service/TransactionService.java), lock acquisition order is strictly sorted by ascending primary key ID:
 
 ```java
 List<Long> orderedIds = new ArrayList<>(List.of(
@@ -85,18 +85,16 @@ flowchart TD
 
 ---
 
-## 5. Automated Concurrency Test Evidence
+## 5. Automated Concurrency Test Scenarios
 
-Our test suite in [TransactionConcurrencyTest.java](file:///c:/Users/XPS/Documents/Newgen-Project/banking-transaction-system/backend/src/test/java/com/newgen/banking/service/TransactionConcurrencyTest.java) executes 9 automated multi-threaded tests against PostgreSQL:
+Our test suite in [TransactionConcurrencyTest.java](../backend/src/test/java/com/newgen/banking/service/TransactionConcurrencyTest.java) contains 5 automated multi-threaded tests designed to run against `banking_test_db`:
 
 1. **10 Concurrent Deposits (`concurrentDeposits_ShouldAllSucceedAndBalanceIsAccurate`):**
-   - 10 threads deposit ₹100.00 simultaneously into an account with ₹1,000.00.
-   - Result: Exactly ₹2,000.00 final balance. Zero lost updates.
-2. **Simultaneous Overdraft (`concurrentWithdrawals_ExceedingBalance_OnlyOneSucceeds`):**
+   - Concurrent deposits into one account verify zero lost updates and exact final balance.
+2. **Simultaneous Overdraft (`mandatoryRaceCondition_ExactlyOneWithdrawalShouldSucceed`):**
    - Account starts with ₹10,000.00.
    - Two concurrent threads attempt withdrawals of ₹7,000.00 and ₹5,000.00 ($7,000 + 5,000 = 12,000 > 10,000$).
-   - Result: Exactly one withdrawal succeeds (balance ₹3,000.00 or ₹5,000.00), the second fails with `InsufficientBalanceException`. Never negative.
+   - Verifies exactly one withdrawal succeeds and balance never becomes negative.
 3. **Bidirectional Transfers (`oppositeDirectionTransfers_ShouldCompleteWithoutDeadlock`):**
-   - Two accounts start with ₹1,000.00 each.
    - Simultaneous opposite transfers ($A \to B$ and $B \to A$) execute concurrently.
-   - Result: Completes with 0 deadlocks. Total money in system conserved ($\sum = \text{₹}2,000.00$).
+   - Verifies 0 deadlocks and total system balance conservation.

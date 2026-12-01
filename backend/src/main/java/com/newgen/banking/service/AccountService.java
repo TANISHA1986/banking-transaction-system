@@ -79,6 +79,21 @@ public class AccountService {
         return AccountResponse.from(savedAccount);
     }
 
+    @Transactional
+    public AccountResponse updateAccountStatus(Long id, AccountStatus newStatus) {
+        validatePositiveId(id, "Account ID");
+        if (newStatus == null) {
+            throw new IllegalArgumentException("Account status is required");
+        }
+        Account account = accountRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new AccountNotFoundException("Account not found with ID: " + id));
+        account.setStatus(newStatus);
+        Account saved = accountRepository.save(account);
+        log.info("op=UPDATE_ACCOUNT_STATUS accountId={} accountNumber={} status={} result=SUCCESS",
+                saved.getId(), saved.getAccountNumber(), saved.getStatus());
+        return AccountResponse.from(saved);
+    }
+
     @Transactional(readOnly = true)
     public AccountResponse getAccountById(Long id) {
         validatePositiveId(id, "Account ID");

@@ -12,6 +12,7 @@ import com.newgen.banking.exception.DuplicateTransactionException;
 import com.newgen.banking.exception.GlobalExceptionHandler;
 import com.newgen.banking.exception.InactiveAccountException;
 import com.newgen.banking.exception.InsufficientBalanceException;
+import com.newgen.banking.exception.InvalidTransactionException;
 import com.newgen.banking.exception.TransactionNotFoundException;
 import com.newgen.banking.executor.TaskRejectedException;
 import com.newgen.banking.service.BatchTransactionService;
@@ -220,5 +221,27 @@ class TransactionControllerTest {
                         .content(body))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.status").value(503));
+    }
+
+    @Test
+    void transfer_ShouldReturn400_WhenInvalidTransactionExceptionThrown() throws Exception {
+        when(transactionService.transfer(any(TransferRequest.class)))
+                .thenThrow(new InvalidTransactionException("Source and destination accounts must be different"));
+
+        String body = """
+                {
+                  "transactionId": "TXN-SELF-TRF",
+                  "sourceAccountId": 10,
+                  "destinationAccountId": 10,
+                  "amount": 100.00
+                }
+                """;
+
+        mockMvc.perform(post("/api/transactions/transfer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.message").value("Source and destination accounts must be different"));
     }
 }

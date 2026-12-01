@@ -236,4 +236,17 @@ class TransactionThreadPoolExecutorTest {
         assertThrows(IllegalArgumentException.class, badPool::start);
         assertFalse(badPool.isRunning());
     }
+
+    @Test
+    @DisplayName("Blank threadNamePrefix is rejected and duplicate start() is idempotent")
+    void propertiesAndLifecycle_ShouldRejectBlankPrefixAndKeepStartIdempotent() {
+        TransactionExecutorProperties blankPrefix = new TransactionExecutorProperties();
+        blankPrefix.setThreadNamePrefix("   ");
+        assertThrows(IllegalArgumentException.class, blankPrefix::validate);
+
+        int coreBefore = pool.getCorePoolSize();
+        pool.start();
+        assertTrue(pool.isRunning());
+        assertEquals(coreBefore, pool.getCorePoolSize());
+    }
 }

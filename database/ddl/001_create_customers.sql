@@ -11,3 +11,6 @@ CREATE TABLE IF NOT EXISTS customers (
 
 CREATE INDEX IF NOT EXISTS idx_customers_full_name
     ON customers (full_name);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_customers_email_lower
+    ON customers (LOWER(email));

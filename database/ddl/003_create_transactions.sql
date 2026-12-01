@@ -25,6 +25,12 @@ CREATE TABLE IF NOT EXISTS bank_transactions (
         source_account_id IS NULL
         OR destination_account_id IS NULL
         OR source_account_id <> destination_account_id
+    ),
+    CONSTRAINT chk_bank_transactions_success_accounts CHECK (
+        status <> 'SUCCESS'
+        OR (transaction_type = 'DEPOSIT'    AND source_account_id IS NULL     AND destination_account_id IS NOT NULL)
+        OR (transaction_type = 'WITHDRAWAL' AND source_account_id IS NOT NULL AND destination_account_id IS NULL)
+        OR (transaction_type = 'TRANSFER'   AND source_account_id IS NOT NULL AND destination_account_id IS NOT NULL)
     )
 );
 

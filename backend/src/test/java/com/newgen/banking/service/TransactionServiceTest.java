@@ -16,6 +16,7 @@ import com.newgen.banking.exception.AccountNotFoundException;
 import com.newgen.banking.exception.DuplicateTransactionException;
 import com.newgen.banking.exception.InactiveAccountException;
 import com.newgen.banking.exception.InsufficientBalanceException;
+import com.newgen.banking.exception.InvalidTransactionException;
 import com.newgen.banking.exception.TransactionNotFoundException;
 import com.newgen.banking.repository.AccountRepository;
 import com.newgen.banking.repository.BankTransactionRepository;
@@ -249,15 +250,35 @@ class TransactionServiceTest {
 
     @Test
     void operations_ShouldRejectInvalidAmount_WithoutModifyingAccounts() {
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(InvalidTransactionException.class,
                 () -> transactionService.deposit(new DepositRequest("TXN-1", 1L, BigDecimal.ZERO, null)));
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(InvalidTransactionException.class,
                 () -> transactionService.withdraw(new WithdrawalRequest("TXN-2", 1L, new BigDecimal("-10.00"), null)));
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(InvalidTransactionException.class,
                 () -> transactionService.transfer(new TransferRequest("TXN-3", 1L, 2L, new BigDecimal("10.999"), null)));
 
         verify(accountRepository, never()).save(any());
         verify(recorder, never()).recordSuccess(any(), any(), any(), any(), any(), any(), any(Long.class), any());
+    }
+
+    @Test
+    void operations_ShouldThrowInvalidTransactionException_ForNullInvalidIdsBlankTxIdAndSameAccountTransfer() {
+        assertThrows(InvalidTransactionException.class, () -> transactionService.deposit(null));
+        assertThrows(InvalidTransactionException.class, () -> transactionService.withdraw(null));
+        assertThrows(InvalidTransactionException.class, () -> transactionService.transfer(null));
+
+        assertThrows(InvalidTransactionException.class,
+                () -> transactionService.deposit(new DepositRequest("TXN-NEG-ACC", 0L, new BigDecimal("50.00"), null)));
+        assertThrows(InvalidTransactionException.class,
+                () -> transactionService.deposit(new DepositRequest("   ", 1L, new BigDecimal("50.00"), null)));
+        assertThrows(InvalidTransactionException.class,
+                () -> transactionService.deposit(new DepositRequest("T".repeat(65), 1L, new BigDecimal("50.00"), null)));
+        assertThrows(InvalidTransactionException.class,
+                () -> transactionService.transfer(new TransferRequest("TXN-SAME", 5L, 5L, new BigDecimal("25.00"), null)));
+        assertThrows(InvalidTransactionException.class,
+                () -> transactionService.getTransactionByTransactionId("   "));
+
+        verify(accountRepository, never()).save(any());
     }
 
     // ── Query / Lookup ────────────────────────────────────────────────────────
@@ -293,6 +314,48 @@ class TransactionServiceTest {
 
         assertThrows(AccountNotFoundException.class,
                 () -> transactionService.getTransactionsByAccountId(99L, 0, 20, "createdAt", "desc"));
+    }
+
+    @Test
+    void transfer_ShouldLockAccountsInAscendingOrderAndValidateStatusAndDestination() {
+        Account destination = buildAccount(5L, "NG1000000005", new BigDecimal("200.00"), AccountStatus.ACTIVE);
+        Account source = buildAccount(20L, "NG1000000020", new BigDecimal("900.00"), AccountStatus.ACTIVE);
+
+        when(bankTransactionRepository.existsByTransactionId("TXN-ORDER")).thenReturn(false);
+        when(accountRepository.findByIdsForUpdate(List.of(5L, 20L))).thenReturn(List.of(destination, source));
+        stubRecorderSuccess("TXN-ORDER", TransactionType.TRANSFER, new BigDecimal("100.00"), source, destination);
+
+        TransactionResponse response = transactionService.transfer(
+                new TransferRequest("TXN-ORDER", 20L, 5L, new BigDecimal("100.00"), null));
+        assertEquals(TransactionStatus.SUCCESS, response.status());
+        verify(accountRepository).findByIdsForUpdate(List.of(5L, 20L));
+
+        // Missing destination account -> REJECTED + AccountNotFoundException
+        when(bankTransactionRepository.existsByTransactionId("TXN-NO-DST")).thenReturn(false);
+        when(accountRepository.findByIdsForUpdate(List.of(20L, 999L))).thenReturn(List.of(source));
+        assertThrows(AccountNotFoundException.class, () -> transactionService.transfer(
+                new TransferRequest("TXN-NO-DST", 20L, 999L, new BigDecimal("50.00"), null)));
+
+        // Frozen destination account -> REJECTED + InactiveAccountException
+        Account frozenDest = buildAccount(25L, "NG1000000025", new BigDecimal("500.00"), AccountStatus.FROZEN);
+        when(bankTransactionRepository.existsByTransactionId("TXN-FROZEN-DST")).thenReturn(false);
+        when(accountRepository.findByIdsForUpdate(List.of(20L, 25L))).thenReturn(List.of(source, frozenDest));
+        assertThrows(InactiveAccountException.class, () -> transactionService.transfer(
+                new TransferRequest("TXN-FROZEN-DST", 20L, 25L, new BigDecimal("50.00"), null)));
+    }
+
+    @Test
+    void getTransactionsByAccountId_ShouldValidatePaginationAndSortFields() {
+        assertThrows(InvalidTransactionException.class,
+                () -> transactionService.getTransactionsByAccountId(0L, 0, 20, "createdAt", "desc"));
+        assertThrows(IllegalArgumentException.class,
+                () -> transactionService.getTransactionsByAccountId(1L, -1, 20, "createdAt", "desc"));
+        assertThrows(IllegalArgumentException.class,
+                () -> transactionService.getTransactionsByAccountId(1L, 0, 0, "createdAt", "desc"));
+        assertThrows(IllegalArgumentException.class,
+                () -> transactionService.getTransactionsByAccountId(1L, 0, 101, "createdAt", "desc"));
+        assertThrows(IllegalArgumentException.class,
+                () -> transactionService.getTransactionsByAccountId(1L, 0, 20, "invalidField", "desc"));
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

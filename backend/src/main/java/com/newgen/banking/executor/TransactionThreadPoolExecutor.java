@@ -8,13 +8,11 @@ import org.springframework.stereotype.Component;
 
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.RejectedExecutionHandler;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Bounded, named, lifecycle-managed thread pool for concurrent transaction processing.
@@ -56,6 +54,9 @@ public class TransactionThreadPoolExecutor implements SmartLifecycle {
 
     @Override
     public void start() {
+        if (running && executor != null && !executor.isShutdown()) {
+            return;
+        }
         props.validate();
 
         BlockingQueue<Runnable> workQueue =
@@ -81,7 +82,7 @@ public class TransactionThreadPoolExecutor implements SmartLifecycle {
                 rejectHandler
         );
 
-        // Allow core threads to time out when idle, saving resources under low load
+        // Keep core threads alive permanently so workers remain warm under steady load.
         executor.allowCoreThreadTimeOut(false);
 
         running = true;

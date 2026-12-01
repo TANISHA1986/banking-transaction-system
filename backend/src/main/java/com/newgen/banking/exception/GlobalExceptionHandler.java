@@ -10,10 +10,13 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
@@ -91,6 +94,15 @@ public class GlobalExceptionHandler {
         );
     }
 
+    @ExceptionHandler(InvalidTransactionException.class)
+    public ResponseEntity<ApiErrorResponse> handleInvalidTransaction(
+            InvalidTransactionException ex,
+            HttpServletRequest request) {
+        log.warn("Invalid transaction on path={} errorCategory=INVALID_TRANSACTION message={}",
+                request.getRequestURI(), ex.getMessage());
+        return buildErrorResponse(HttpStatus.BAD_REQUEST, ex.getMessage(), request, null);
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ApiErrorResponse> handleIllegalArgument(
             IllegalArgumentException ex,
@@ -134,6 +146,33 @@ public class GlobalExceptionHandler {
             HttpServletRequest request) {
         log.debug("Unreadable request body on path={} errorCategory=MALFORMED_JSON", request.getRequestURI());
         return buildErrorResponse(HttpStatus.BAD_REQUEST, "Malformed or unreadable JSON request body", request, null);
+    }
+
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<ApiErrorResponse> handleMissingRequestParam(
+            MissingServletRequestParameterException ex,
+            HttpServletRequest request) {
+        String message = "Missing required request parameter: " + ex.getParameterName();
+        log.debug("Missing parameter on path={} errorCategory=MISSING_PARAMETER param={}",
+                request.getRequestURI(), ex.getParameterName());
+        return buildErrorResponse(HttpStatus.BAD_REQUEST, message, request, null);
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ApiErrorResponse> handleMethodNotSupported(
+            HttpRequestMethodNotSupportedException ex,
+            HttpServletRequest request) {
+        log.debug("Method not allowed on path={} method={} errorCategory=METHOD_NOT_ALLOWED",
+                request.getRequestURI(), ex.getMethod());
+        return buildErrorResponse(HttpStatus.METHOD_NOT_ALLOWED, ex.getMessage(), request, null);
+    }
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiErrorResponse> handleNoResourceFound(
+            NoResourceFoundException ex,
+            HttpServletRequest request) {
+        log.debug("Endpoint not found on path={} errorCategory=ENDPOINT_NOT_FOUND", request.getRequestURI());
+        return buildErrorResponse(HttpStatus.NOT_FOUND, "Requested endpoint not found", request, null);
     }
 
     @ExceptionHandler(Exception.class)

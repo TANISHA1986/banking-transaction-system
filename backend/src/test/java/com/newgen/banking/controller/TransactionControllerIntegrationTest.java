@@ -312,6 +312,43 @@ class TransactionControllerIntegrationTest {
     }
 
     @Test
+    void transfer_ShouldReturn422AndRollbackBothAccounts_WithDurableFailureRecord_WhenInsufficientBalance() throws Exception {
+        Customer sender = saveCustomer("Vikram Rollback", "vikram.rollback@example.com");
+        Customer receiver = saveCustomer("Meera Rollback", "meera.rollback@example.com");
+        Account source = saveAccount(sender, new BigDecimal("100.00"), AccountStatus.ACTIVE);
+        Account destination = saveAccount(receiver, new BigDecimal("500.00"), AccountStatus.ACTIVE);
+
+        String body = """
+                {
+                  "transactionId": "IT-TRF-ROLLBACK-001",
+                  "sourceAccountId": %d,
+                  "destinationAccountId": %d,
+                  "amount": 250.00,
+                  "description": "Transfer expected to fail"
+                }
+                """.formatted(source.getId(), destination.getId());
+
+        mockMvc.perform(post("/api/transactions/transfer")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.status").value(422));
+
+        assertEquals(new BigDecimal("100.00"),
+                accountRepository.findById(source.getId()).orElseThrow().getBalance());
+        assertEquals(new BigDecimal("500.00"),
+                accountRepository.findById(destination.getId()).orElseThrow().getBalance());
+
+        BankTransaction failedTx =
+                bankTransactionRepository.findByTransactionId("IT-TRF-ROLLBACK-001").orElseThrow();
+        assertEquals(TransactionStatus.FAILED, failedTx.getStatus());
+
+        FailedTransaction failedDetail =
+                failedTransactionRepository.findByTransactionId("IT-TRF-ROLLBACK-001").orElseThrow();
+        assertEquals("INSUFFICIENT_BALANCE", failedDetail.getErrorCategory());
+    }
+
+    @Test
     void databaseConstraints_ShouldRejectNonPositiveAmountAndDuplicateTransactionId() {
         Customer customer = saveCustomer("Divya Sen", "divya.sen@example.com");
         Account account = saveAccount(customer, new BigDecimal("500.00"), AccountStatus.ACTIVE);

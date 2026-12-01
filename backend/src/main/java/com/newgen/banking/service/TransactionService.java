@@ -14,6 +14,7 @@ import com.newgen.banking.exception.AccountNotFoundException;
 import com.newgen.banking.exception.DuplicateTransactionException;
 import com.newgen.banking.exception.InactiveAccountException;
 import com.newgen.banking.exception.InsufficientBalanceException;
+import com.newgen.banking.exception.InvalidTransactionException;
 import com.newgen.banking.exception.TransactionNotFoundException;
 import com.newgen.banking.repository.AccountRepository;
 import com.newgen.banking.repository.BankTransactionRepository;
@@ -85,7 +86,7 @@ public class TransactionService {
     @Transactional(rollbackFor = Exception.class)
     public TransactionResponse deposit(DepositRequest request) {
         if (request == null) {
-            throw new IllegalArgumentException("Deposit request must not be null");
+            throw new InvalidTransactionException("Deposit request must not be null");
         }
         long startNanos = System.nanoTime();
         String prevTxId = MDC.get("txId");
@@ -123,7 +124,7 @@ public class TransactionService {
             destination.setBalance(destination.getBalance().add(amount));
             accountRepository.save(destination);
 
-            // ── 4. Record success (REQUIRES_NEW — commits now, inside outer tx) ─
+            // ── 4. Record success (Propagation.REQUIRED — commits atomically with outer tx) ─
             BankTransaction savedTx = recorder.recordSuccess(transactionId, TransactionType.DEPOSIT,
                     amount, null, destination, description, startNanos,
                     "Deposited " + amount + " into account " + destination.getAccountNumber());
@@ -142,7 +143,7 @@ public class TransactionService {
     @Transactional(rollbackFor = Exception.class)
     public TransactionResponse withdraw(WithdrawalRequest request) {
         if (request == null) {
-            throw new IllegalArgumentException("Withdrawal request must not be null");
+            throw new InvalidTransactionException("Withdrawal request must not be null");
         }
         long startNanos = System.nanoTime();
         String prevTxId = MDC.get("txId");
@@ -212,7 +213,7 @@ public class TransactionService {
     @Transactional(rollbackFor = Exception.class)
     public TransactionResponse transfer(TransferRequest request) {
         if (request == null) {
-            throw new IllegalArgumentException("Transfer request must not be null");
+            throw new InvalidTransactionException("Transfer request must not be null");
         }
         long startNanos = System.nanoTime();
         String prevTxId = MDC.get("txId");
@@ -223,7 +224,7 @@ public class TransactionService {
             validatePositiveAccountId(request.sourceAccountId(), "Source account ID");
             validatePositiveAccountId(request.destinationAccountId(), "Destination account ID");
             if (request.sourceAccountId().equals(request.destinationAccountId())) {
-                throw new IllegalArgumentException("Source and destination accounts must be different");
+                throw new InvalidTransactionException("Source and destination accounts must be different");
             }
 
             BigDecimal amount = validateAndNormalizeAmount(request.amount());
@@ -308,7 +309,7 @@ public class TransactionService {
     @Transactional(readOnly = true)
     public TransactionResponse getTransactionByTransactionId(String transactionId) {
         if (transactionId == null || transactionId.isBlank()) {
-            throw new IllegalArgumentException("Transaction ID is required");
+            throw new InvalidTransactionException("Transaction ID is required");
         }
         String normalizedId = transactionId.trim();
         BankTransaction transaction = bankTransactionRepository.findByTransactionId(normalizedId)
@@ -368,10 +369,10 @@ public class TransactionService {
         } else {
             transactionId = rawTransactionId.trim();
             if (transactionId.isEmpty()) {
-                throw new IllegalArgumentException("Transaction ID must not be blank");
+                throw new InvalidTransactionException("Transaction ID must not be blank");
             }
             if (transactionId.length() > 64) {
-                throw new IllegalArgumentException("Transaction ID cannot exceed 64 characters");
+                throw new InvalidTransactionException("Transaction ID cannot exceed 64 characters");
             }
         }
         // Fast-path check (not atomic — the DB unique constraint is the real guard)
@@ -406,10 +407,10 @@ public class TransactionService {
 
     private BigDecimal validateAndNormalizeAmount(BigDecimal rawAmount) {
         if (rawAmount == null || rawAmount.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new IllegalArgumentException("Transaction amount must be greater than zero");
+            throw new InvalidTransactionException("Transaction amount must be greater than zero");
         }
         if (rawAmount.stripTrailingZeros().scale() > 2) {
-            throw new IllegalArgumentException(
+            throw new InvalidTransactionException(
                     "Transaction amount cannot have more than 2 decimal places");
         }
         return rawAmount.setScale(2, RoundingMode.HALF_UP);
@@ -417,7 +418,7 @@ public class TransactionService {
 
     private void validatePositiveAccountId(Long accountId, String label) {
         if (accountId == null || accountId <= 0) {
-            throw new IllegalArgumentException(label + " must be a positive number");
+            throw new InvalidTransactionException(label + " must be a positive number");
         }
     }
 

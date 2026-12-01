@@ -51,6 +51,9 @@ public class TransactionExecutorProperties {
         if (shutdownTimeoutSeconds < 0) {
             throw new IllegalArgumentException("shutdownTimeoutSeconds must be >= 0");
         }
+        if (threadNamePrefix == null || threadNamePrefix.isBlank()) {
+            throw new IllegalArgumentException("threadNamePrefix must not be blank");
+        }
     }
 
     // ── Getters & Setters ─────────────────────────────────────────────────────

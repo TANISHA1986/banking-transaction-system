@@ -2,104 +2,54 @@
 
 ## 1. Overview
 
-The **Banking Transaction Processing System** employs SLF4J with Logback to produce structured, human-readable, and machine-parsable application logs. Every mutating operation logs:
-- Exact ISO-8601 timestamp with millisecond precision
-- Executing thread name (essential for multi-threaded executor debugging, e.g. `txn-worker-1`)
-- Business `transactionId`
-- Financial operation (`DEPOSIT`, `WITHDRAWAL`, `TRANSFER`)
-- Target account number(s)
-- Amount transacted (using exact `BigDecimal` formatting)
+The **Banking Transaction Processing System** employs SLF4J with Logback and Mapped Diagnostic Context (`MDC`) to produce structured, human-readable, and machine-parsable application logs without duplicating correlation keys inside message bodies. Every mutating operation carries:
+- Timestamp (`yyyy-MM-dd HH:mm:ss.SSS`)
+- Executing thread name (e.g., `txn-worker-1` for executor worker threads, `http-nio-8080-exec-*` for synchronous HTTP threads)
+- Structured MDC keys: `batchId`, `txId`, `op`, and `acct`
 - Outcome status (`SUCCESS`, `FAILED`, `REJECTED`)
-- Categorized error reasons when applicable
-- Wall-clock execution duration in milliseconds
+- Categorized error reasons (`errorCategory=...`) when applicable
+- Execution duration in milliseconds (`durationMs=...`)
 
 > [!NOTE]
-> Sensitive customer data (e.g., passwords, complete credit details, security tokens) is **never** emitted to application logs.
+> Sensitive customer data (e.g., passwords, emails/phones in transaction logs, security tokens) is **never** emitted to application logs, and `BatchTransactionService` / `TransactionService` always clear/restore `MDC` context in `finally` blocks to prevent thread-local leakage across pooled worker threads.
 
 ---
 
-## 2. Standard Log Pattern
+## 2. Configured Logback Pattern
 
-Our Logback configuration formats logs as follows:
-```
-%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %-5level [%thread] %logger{36} : %msg%n
-```
-
----
-
-## 3. Representative Structured Log Samples
-
-### 3.1 Successful Deposit
-*Emitted when an account is locked, balance credited, and transaction + audit committed atomically.*
-```text
-2026-11-28T09:15:01.102+05:30 INFO  [txn-worker-1] c.n.b.service.TransactionRecordingService : Transaction TXN-DEP-20261128-001 (DEPOSIT) committed with status SUCCESS - Account: NG1000000001, Amount: 5000.00, Duration: 12ms
-```
-
-### 3.2 Successful Withdrawal
-*Emitted after pessimistic lock acquisition, balance check verification, and debit commitment.*
-```text
-2026-11-28T09:15:02.415+05:30 INFO  [txn-worker-2] c.n.b.service.TransactionRecordingService : Transaction TXN-WDR-20261128-002 (WITHDRAWAL) committed with status SUCCESS - Account: NG1000000001, Amount: 1200.00, Duration: 8ms
-```
-
-### 3.3 Successful Multi-Leg Fund Transfer
-*Emitted when both source and destination accounts are locked in sorted order, debited/credited, and committed.*
-```text
-2026-11-28T09:15:03.882+05:30 INFO  [txn-worker-3] c.n.b.service.TransactionRecordingService : Transaction TXN-TRF-20261128-003 (TRANSFER) committed with status SUCCESS - Source: NG1000000001, Destination: NG1000000002, Amount: 750.00, Duration: 18ms
-```
-
-### 3.4 Insufficient Balance Business Failure
-*Emitted when withdrawal/transfer exceeds available funds. Recorded via `Propagation.REQUIRES_NEW` before outer transaction rolls back.*
-```text
-2026-11-28T09:15:05.120+05:30 WARN  [txn-worker-4] c.n.b.service.TransactionRecordingService : Transaction TXN-WDR-20261128-004 (WITHDRAWAL) committed with status FAILED: Insufficient balance in account NG1000000003 (available: 450.00, requested: 2000.00) [Category: INSUFFICIENT_BALANCE]
-2026-11-28T09:15:05.123+05:30 WARN  [txn-worker-4] c.n.b.service.BatchTransactionService    : Batch BATCH-PAYROLL-01 — task TXN-WDR-20261128-004 completed with business failure: Insufficient balance in account NG1000000003 (available: 450.00, requested: 2000.00)
-```
-
-### 3.5 Duplicate Transaction ID Rejection (Idempotency Guard)
-*Emitted when an incoming request carries an ID that already exists in `bank_transactions`.*
-```text
-2026-11-28T09:15:06.004+05:30 WARN  [http-nio-8080-exec-3] c.n.b.service.TransactionService  : Duplicate transaction request rejected for transactionId: TXN-DEP-20261128-001
-2026-11-28T09:15:06.005+05:30 WARN  [http-nio-8080-exec-3] c.n.b.e.GlobalExceptionHandler   : Duplicate transaction error: Duplicate transaction request rejected for transactionId: TXN-DEP-20261128-001 [Path: /api/transactions/deposit]
-```
-
-### 3.6 Inactive / Frozen Account Rejection
-*Emitted when an account row lock is acquired but its lifecycle status is `FROZEN` or `INACTIVE`.*
-```text
-2026-11-28T09:15:07.450+05:30 WARN  [txn-worker-5] c.n.b.service.TransactionRecordingService : Transaction TXN-DEP-20261128-005 (DEPOSIT) committed with status REJECTED: Account NG1000000006 is not ACTIVE (current status: FROZEN) [Category: INACTIVE_ACCOUNT]
-```
-
-### 3.7 Bounded Thread Pool Queue Saturation Rejection
-*Emitted when both worker threads and the 500-task queue are full, triggering fail-fast back-pressure.*
-```text
-2026-11-28T09:15:08.910+05:30 WARN  [main] c.n.b.e.TransactionThreadPoolExecutor : Task rejected: thread pool queue is full (capacity: 500, active: 20, completed: 4210)
-2026-11-28T09:15:08.911+05:30 WARN  [main] c.n.b.service.BatchTransactionService : Batch BATCH-STRESS-01 — task rejected (pool saturated): Task rejected: thread pool queue is full (capacity: 500, active: 20, completed: 4210)
-```
-
-### 3.8 Batch Processing Summary Metrics
-*Emitted upon completion of a batch execution.*
-```text
-2026-11-28T09:15:09.520+05:30 INFO  [main] c.n.b.service.BatchTransactionService : Batch BATCH-PAYROLL-01 completed in 245ms — submitted=500 accepted=500 rejected=0 successful=480 failed=20 TPS=1959.18
+Configured in [logback-spring.xml](../backend/src/main/resources/logback-spring.xml):
+```xml
+%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] %logger{36} [batchId=%X{batchId:-NONE} txId=%X{txId:-NONE} op=%X{op:-NONE} acct=%X{acct:-NONE}] - %msg%n
 ```
 
 ---
 
-## 4. Actual Captured Benchmark Log Sample
+## 3. Illustrative Structured Log Formats
 
-Below is an authentic sample captured during the progressive benchmark test run (`TransactionBenchmarkTest`):
+The examples below illustrate the exact log format produced by `logback-spring.xml`, `TransactionRecordingService`, `TransactionService`, `BatchTransactionService`, and `GlobalExceptionHandler`:
 
+### 3.1 Successful Deposit / Withdrawal / Transfer (`TransactionRecordingService`)
 ```text
-2026-11-28T08:54:58.210+05:30 INFO  [main] c.n.b.service.TransactionBenchmarkTest : 
-╔══════════════════════════════════════════════════════════════╗
-  BENCHMARK: Progressive Benchmark — 10 Workers (200 txns)
-╠══════════════════════════════════════════════════════════════╣
-  Total submitted : 200
-  Accepted        : 200
-  Rejected        : 0
-  Successful      : 200
-  Failed          : 0
-  Duration (ms)   : 142
-  TPS             : 1408.45
-  Worker count    : 10
-  Queue capacity  : 500
-  HikariCP Pool   : total=10 active=0 idle=10 awaiting=0 (max=30)
-╚══════════════════════════════════════════════════════════════╝
+2026-11-30 15:53:18.042 INFO  [txn-worker-1] c.n.b.s.TransactionRecordingService [batchId=BATCH-PAYROLL-01 txId=TXN-DEP-001 op=DEPOSIT acct=1] - Committed accountRef=NG1000000001 result=SUCCESS durationMs=12
+2026-11-30 15:53:18.060 INFO  [txn-worker-2] c.n.b.s.TransactionRecordingService [batchId=BATCH-PAYROLL-01 txId=TXN-WDR-002 op=WITHDRAWAL acct=1] - Committed accountRef=NG1000000001 result=SUCCESS durationMs=8
+2026-11-30 15:53:18.095 INFO  [txn-worker-3] c.n.b.s.TransactionRecordingService [batchId=BATCH-PAYROLL-01 txId=TXN-TRF-003 op=TRANSFER acct=1->2] - Committed accountRef=NG1000000001->NG1000000002 result=SUCCESS durationMs=18
+```
+
+### 3.2 Insufficient Balance Failure & Inactive Account Rejection (`REQUIRES_NEW`)
+```text
+2026-11-30 15:53:18.080 WARN  [txn-worker-4] c.n.b.s.TransactionRecordingService [batchId=BATCH-PAYROLL-01 txId=TXN-WDR-004 op=WITHDRAWAL acct=3] - Recorded failure accountRef=NG1000000003 result=FAILED durationMs=6 errorCategory=INSUFFICIENT_BALANCE
+2026-11-30 15:53:18.110 WARN  [txn-worker-5] c.n.b.s.TransactionRecordingService [batchId=BATCH-PAYROLL-01 txId=TXN-DEP-005 op=DEPOSIT acct=6] - Recorded failure accountRef=NG1000000006 result=REJECTED durationMs=4 errorCategory=INACTIVE_ACCOUNT
+```
+
+### 3.3 Invalid Transaction & Duplicate Transaction Rejection
+```text
+2026-11-30 15:48:26.415 WARN  [http-nio-8080-exec-2] c.n.b.e.GlobalExceptionHandler [batchId=NONE txId=NONE op=NONE acct=NONE] - Invalid transaction on path=/api/transactions/transfer errorCategory=INVALID_TRANSACTION message=Source and destination accounts must be different
+2026-11-30 15:53:18.278 WARN  [http-nio-8080-exec-3] c.n.b.service.TransactionService [batchId=NONE txId=TXN-DUP op=DEPOSIT acct=1] - Duplicate transaction rejected result=REJECTED errorCategory=DUPLICATE_TRANSACTION
+```
+
+### 3.4 Batch Execution, Worker Saturation & Timeout Logs (`BatchTransactionService`)
+```text
+2026-11-30 15:53:17.501 INFO  [main] c.n.b.s.BatchTransactionService [batchId=BATCH-01 txId=NONE op=NONE acct=NONE] - Batch started submitted=4
+2026-11-30 15:53:17.503 WARN  [main] c.n.b.s.BatchTransactionService [batchId=BATCH-01 txId=NONE op=NONE acct=NONE] - Task rejected by thread pool txId=TXN-POOL-REJ reason=Queue full
+2026-11-30 15:53:17.503 INFO  [main] c.n.b.s.BatchTransactionService [batchId=BATCH-01 txId=NONE op=NONE acct=NONE] - Batch completed durationMs=7 submitted=4 accepted=3 poolRejected=1 successful=1 failed=2 tps=142.86
 ```

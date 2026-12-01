@@ -9,7 +9,7 @@ In financial transaction processing, data consistency is non-negotiable. Every d
 ## 2. Transaction Boundaries
 
 ### 2.1 The Business Transaction Boundary
-In [TransactionService.java](file:///c:/Users/XPS/Documents/Newgen-Project/banking-transaction-system/backend/src/main/java/com/newgen/banking/service/TransactionService.java), each mutating operation (`deposit`, `withdraw`, `transfer`) defines the outer transaction boundary:
+In [TransactionService.java](../backend/src/main/java/com/newgen/banking/service/TransactionService.java), each mutating operation (`deposit`, `withdraw`, `transfer`) defines the outer transaction boundary:
 
 ```java
 @Transactional(rollbackFor = Exception.class)
@@ -29,7 +29,7 @@ If failure logging runs in the same transaction, the rollback will also wipe the
 
 ### 3.1 Dual Propagation Architecture
 
-We resolve this through a dedicated service: [TransactionRecordingService.java](file:///c:/Users/XPS/Documents/Newgen-Project/banking-transaction-system/backend/src/main/java/com/newgen/banking/service/TransactionRecordingService.java).
+We resolve this through a dedicated service: [TransactionRecordingService.java](../backend/src/main/java/com/newgen/banking/service/TransactionRecordingService.java).
 
 ```mermaid
 flowchart TD
