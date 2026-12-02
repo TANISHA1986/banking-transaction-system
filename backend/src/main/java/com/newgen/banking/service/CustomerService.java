@@ -13,6 +13,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -69,6 +70,71 @@ public class CustomerService {
 
     @Transactional(readOnly = true)
     public PagedResponse<CustomerResponse> getCustomers(int page, int size, String sortBy, String sortDir) {
+        Pageable pageable = buildPageable(page, size, sortBy, sortDir);
+        Page<CustomerResponse> responsePage = customerRepository.findAll(pageable)
+                .map(CustomerResponse::from);
+        return PagedResponse.from(responsePage);
+    }
+
+    @Transactional(readOnly = true)
+    public PagedResponse<CustomerResponse> getCustomers(
+            int page, int size, String sortBy, String sortDir, String search) {
+        if (search == null || search.isBlank()) {
+            return getCustomers(page, size, sortBy, sortDir);
+        }
+        Pageable pageable = buildPageable(page, size, sortBy, sortDir);
+        String term = search.trim().toLowerCase(Locale.ROOT);
+        Specification<Customer> spec = (root, query, cb) -> {
+            String pattern = "%" + term + "%";
+            var nameOrEmail = cb.or(
+                    cb.like(cb.lower(root.get("fullName")), pattern),
+                    cb.like(cb.lower(root.get("email")), pattern)
+            );
+            try {
+                Long numericId = Long.parseLong(search.trim());
+                return cb.or(nameOrEmail, cb.equal(root.get("id"), numericId));
+            } catch (NumberFormatException ignored) {
+                return nameOrEmail;
+            }
+        };
+        Page<CustomerResponse> responsePage = customerRepository.findAll(spec, pageable)
+                .map(CustomerResponse::from);
+        return PagedResponse.from(responsePage);
+    }
+
+    @Transactional
+    public CustomerResponse updateCustomer(Long id, CustomerRequest request) {
+        if (id == null || id <= 0) {
+            throw new IllegalArgumentException("Customer ID must be a positive number");
+        }
+        if (request == null) {
+            throw new IllegalArgumentException("Customer request must not be null");
+        }
+        Customer existing = customerRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Customer not found with ID: " + id));
+
+        String normalizedName = request.fullName().trim();
+        String normalizedEmail = request.email().trim().toLowerCase(Locale.ROOT);
+        String normalizedPhone = request.phone() != null && !request.phone().isBlank()
+                ? request.phone().trim()
+                : null;
+
+        if (customerRepository.existsByEmailIgnoreCaseAndIdNot(normalizedEmail, id)) {
+            throw new DuplicateResourceException(
+                    "Customer with email '" + normalizedEmail + "' already exists"
+            );
+        }
+
+        existing.setFullName(normalizedName);
+        existing.setEmail(normalizedEmail);
+        existing.setPhone(normalizedPhone);
+
+        Customer saved = customerRepository.save(existing);
+        log.info("op=UPDATE_CUSTOMER customerId={} result=SUCCESS", saved.getId());
+        return CustomerResponse.from(saved);
+    }
+
+    private Pageable buildPageable(int page, int size, String sortBy, String sortDir) {
         if (page < 0) {
             throw new IllegalArgumentException("Page index must be 0 or greater");
         }
@@ -78,14 +144,10 @@ public class CustomerService {
         if (!ALLOWED_SORT_FIELDS.contains(sortBy)) {
             throw new IllegalArgumentException("Invalid sort field: " + sortBy);
         }
-
         Sort.Direction direction = "desc".equalsIgnoreCase(sortDir)
                 ? Sort.Direction.DESC
                 : Sort.Direction.ASC;
-        Pageable pageable = PageRequest.of(page, size, Sort.by(direction, sortBy));
-        Page<CustomerResponse> responsePage = customerRepository.findAll(pageable)
-                .map(CustomerResponse::from);
-        return PagedResponse.from(responsePage);
+        return PageRequest.of(page, size, Sort.by(direction, sortBy));
     }
 
     @Transactional(readOnly = true)

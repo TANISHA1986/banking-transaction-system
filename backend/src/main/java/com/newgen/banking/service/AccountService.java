@@ -5,6 +5,7 @@ import com.newgen.banking.dto.AccountResponse;
 import com.newgen.banking.dto.PagedResponse;
 import com.newgen.banking.entity.Account;
 import com.newgen.banking.entity.AccountStatus;
+import com.newgen.banking.entity.AccountType;
 import com.newgen.banking.entity.Customer;
 import com.newgen.banking.exception.AccountNotFoundException;
 import com.newgen.banking.exception.CustomerNotFoundException;
@@ -17,11 +18,13 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -118,6 +121,49 @@ public class AccountService {
 
     @Transactional(readOnly = true)
     public PagedResponse<AccountResponse> getAllAccounts(int page, int size, String sortBy, String sortDir) {
+        Pageable pageable = buildPageable(page, size, sortBy, sortDir);
+        Page<AccountResponse> accountPage = accountRepository.findAll(pageable)
+                .map(AccountResponse::from);
+        return PagedResponse.from(accountPage);
+    }
+
+    @Transactional(readOnly = true)
+    public PagedResponse<AccountResponse> getAllAccounts(
+            int page,
+            int size,
+            String sortBy,
+            String sortDir,
+            String search,
+            AccountStatus status,
+            AccountType accountType) {
+        if ((search == null || search.isBlank()) && status == null && accountType == null) {
+            return getAllAccounts(page, size, sortBy, sortDir);
+        }
+        Pageable pageable = buildPageable(page, size, sortBy, sortDir);
+        Specification<Account> spec = (root, query, cb) -> {
+            List<jakarta.persistence.criteria.Predicate> predicates = new ArrayList<>();
+            if (status != null) {
+                predicates.add(cb.equal(root.get("status"), status));
+            }
+            if (accountType != null) {
+                predicates.add(cb.equal(root.get("accountType"), accountType));
+            }
+            if (search != null && !search.isBlank()) {
+                String pattern = "%" + search.trim().toLowerCase(Locale.ROOT) + "%";
+                var customerJoin = root.join("customer", jakarta.persistence.criteria.JoinType.INNER);
+                predicates.add(cb.or(
+                        cb.like(cb.lower(root.get("accountNumber")), pattern),
+                        cb.like(cb.lower(customerJoin.get("fullName")), pattern)
+                ));
+            }
+            return cb.and(predicates.toArray(jakarta.persistence.criteria.Predicate[]::new));
+        };
+        Page<AccountResponse> accountPage = accountRepository.findAll(spec, pageable)
+                .map(AccountResponse::from);
+        return PagedResponse.from(accountPage);
+    }
+
+    private Pageable buildPageable(int page, int size, String sortBy, String sortDir) {
         if (page < 0) {
             throw new IllegalArgumentException("Page index must be 0 or greater");
         }
@@ -131,10 +177,7 @@ public class AccountService {
         Sort.Direction direction = "desc".equalsIgnoreCase(sortDir)
                 ? Sort.Direction.DESC
                 : Sort.Direction.ASC;
-        Pageable pageable = PageRequest.of(page, size, Sort.by(direction, sortBy));
-        Page<AccountResponse> accountPage = accountRepository.findAll(pageable)
-                .map(AccountResponse::from);
-        return PagedResponse.from(accountPage);
+        return PageRequest.of(page, size, Sort.by(direction, sortBy));
     }
 
     @Transactional(readOnly = true)

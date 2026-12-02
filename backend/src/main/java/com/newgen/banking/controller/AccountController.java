@@ -4,10 +4,13 @@ import com.newgen.banking.dto.AccountRequest;
 import com.newgen.banking.dto.AccountResponse;
 import com.newgen.banking.dto.AccountStatusUpdateRequest;
 import com.newgen.banking.dto.PagedResponse;
+import com.newgen.banking.entity.AccountStatus;
+import com.newgen.banking.entity.AccountType;
 import com.newgen.banking.service.AccountService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -43,8 +46,15 @@ public class AccountController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(defaultValue = "id") String sortBy,
-            @RequestParam(defaultValue = "asc") String sortDir) {
-        return ResponseEntity.ok(accountService.getAllAccounts(page, size, sortBy, sortDir));
+            @RequestParam(defaultValue = "asc") String sortDir,
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) AccountStatus status,
+            @RequestParam(required = false) AccountType accountType) {
+        if ((search == null || search.isBlank()) && status == null && accountType == null) {
+            return ResponseEntity.ok(accountService.getAllAccounts(page, size, sortBy, sortDir));
+        }
+        return ResponseEntity.ok(
+                accountService.getAllAccounts(page, size, sortBy, sortDir, search, status, accountType));
     }
 
     @GetMapping("/{id}")
@@ -63,6 +73,7 @@ public class AccountController {
     }
 
     @PatchMapping("/{id}/status")
+    @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<AccountResponse> updateAccountStatus(
             @PathVariable Long id,
             @Valid @RequestBody AccountStatusUpdateRequest request) {

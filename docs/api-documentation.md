@@ -345,7 +345,19 @@ For bean validation failures (`400 Bad Request`), the `validationErrors` map con
 
 ---
 
-## 8. Health Check APIs
+## 8. Health Check & Operations Endpoints
 
-- `GET /api/v1/health` $\to$ `200 OK` (`{"status":"UP","timestamp":"..."}`)
+- `GET /api/v1/health` $\to$ `200 OK` (`{"status":"UP","application":"BankCore","message":"Backend is running successfully"}`)
 - `GET /actuator/health` $\to$ `200 OK` (Spring Boot Actuator health)
+- `GET /api/dashboard/summary` (`?fromDate=&toDate=`) $\to$ `200 OK` (`DashboardSummaryResponse` aggregates, daily trends, type distribution, recent transactions, recent failures, and top active accounts)
+- `GET /api/transactions` (`?page=&size=&sortBy=&sortDir=&search=&type=&status=&accountId=&customerId=&fromDate=&toDate=`) $\to$ `200 OK` (`PagedResponse<TransactionDetailResponse>`)
+- `GET /api/transactions/{transactionId}/details` $\to$ `200 OK` (`TransactionDetailResponse` with `audits`)
+- `GET /api/transactions/customer/{customerId}` $\to$ `200 OK` (`PagedResponse<TransactionDetailResponse>`)
+- `GET /api/transactions/failed` (`?page=&size=&sortDir=&errorCategory=&search=&fromDate=&toDate=`) $\to$ `200 OK` (`PagedResponse<FailedTransactionDetailResponse>`)
+- `PUT /api/customers/{id}` $\to$ `200 OK` (`CustomerResponse`), `409 Conflict` on duplicate email
+- `GET /api/customers/paged` (`?search=`) $\to$ `200 OK` (`PagedResponse<CustomerResponse>`)
+- `GET /api/accounts` (`?search=&status=&accountType=`) $\to$ `200 OK` (`PagedResponse<AccountResponse>`)
+- `GET /api/reports/top-accounts`, `/failed-by-reason`, `/daily-volume`, `/high-activity-accounts`, `/customer-history/{customerId}` $\to$ `200 OK`
+- `GET /api/system/metrics` $\to$ `200 OK` (`SystemMetricsResponse`: worker pool size/active/queued/remaining/completed/rejected & HikariCP metrics; no credentials exposed)
+
+> **Security & Evaluation Note:** CORS allows `http://localhost:5173` and `http://127.0.0.1:5173` on `/api/**`, and `SecurityHeadersFilter` attaches `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`. Authentication and role-based authorization are not implemented; the system is intended for controlled local evaluation, not public production deployment, while preserving database locking, idempotency, and balance validation.

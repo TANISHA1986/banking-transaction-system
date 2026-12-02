@@ -1,17 +1,24 @@
-# Multi-Threaded Banking Transaction Processing System
+# BankCore — Enterprise Banking & Transaction Management System
+
+> **BankCore** is an Enterprise Banking & Transaction Management System built with Java 23 / Spring Boot 4.2.0, PostgreSQL 17, and React + Vite + Tailwind CSS.
 
 ## 1. Architecture Overview
 
-This project is a Java 17+, Spring Boot 4.2.0, Spring Data JPA, and PostgreSQL banking transaction processing system designed to handle concurrent deposits, withdrawals, fund transfers, batch execution, idempotency, durable audit/failure tracking, and SQL reporting without lost updates, deadlocks, or negative balances.
+This project is a Java 17+, Spring Boot 4.2.0, Spring Data JPA, PostgreSQL, and React enterprise banking operations platform designed to handle concurrent deposits, withdrawals, fund transfers, batch execution, idempotency, durable audit/failure tracking, real-time analytics, and SQL reporting without lost updates, deadlocks, or negative balances.
 
 ```text
-HTTP Client
+BankCore Web Console (React + Vite :5173) ──► CORS (incl. 401/403) + Security Headers
    │
    ▼
-REST Controllers (CustomerController, AccountController, TransactionController, HealthController)
-   │  @Valid DTOs + GlobalExceptionHandler
+Spring Security + Stateless HS256 JWT Filter (`JwtAuthenticationFilter` + `token_version` revocation)
+   │  Roles: ADMIN (full control), OPERATOR (legacy staff ops), CUSTOMER (strict `customer_id` ownership)
+   ▼
+REST Controllers (Auth, AdminUser, CustomerPortal, Customer, Account, Transaction, TransactionQuery, Dashboard, Report, System, Health)
+   │  @Valid DTOs + @PreAuthorize + GlobalExceptionHandler
    ▼
 Service Layer
+   ├── AuthService (BCrypt login, takeover-safe customer signup, logout revocation) / AdminUserService
+   ├── CustomerPortalService (strictly scoped to authenticated customer_id)
    ├── CustomerService / AccountService
    ├── BatchTransactionService ──► TransactionThreadPoolExecutor (bounded LinkedBlockingQueue, named workers, SmartLifecycle)
    └── TransactionService (@Transactional)
@@ -20,7 +27,7 @@ Service Layer
          └── TransactionRecordingService (REQUIRES_NEW for durable failure & audit persistence)
    │
    ▼
-PostgreSQL (customers, accounts, bank_transactions, transaction_audits, failed_transactions)
+PostgreSQL (customers, accounts, bank_transactions, transaction_audits, failed_transactions, bank_users)
 ```
 
 Detailed design documents:
@@ -58,6 +65,12 @@ $env:TEST_DB_PASSWORD = "your_postgres_password"
 | `DB_PASSWORD` | Yes | — | Main database (`banking_db`) password |
 | `TEST_DB_USERNAME` | No | `postgres` | Isolated test database (`banking_test_db`) username |
 | `TEST_DB_PASSWORD` | Yes | — | Isolated test database (`banking_test_db`) password |
+| `JWT_SECRET` | Yes (non-`test` profile) | — | HS256 JWT signing key (minimum 32 bytes/characters; never commit) |
+| `JWT_EXPIRATION_MS` | No | `3600000` | JWT validity duration in milliseconds |
+| `BANKCORE_ADMIN_USERNAME` | Initial admin bootstrap | — | Bootstraps first `ADMIN` account when no `ADMIN` exists |
+| `BANKCORE_ADMIN_PASSWORD` | Initial admin bootstrap | — | Initial `ADMIN` password (minimum 8 chars; hashed with BCrypt) |
+| `BANKCORE_ADMIN_EMAIL` | No | `<username>@bankcore.local` | Email for bootstrapped `ADMIN` account |
+| `BANKCORE_ADMIN_FULL_NAME` | No | `BankCore Administrator` | Display name for bootstrapped `ADMIN` account |
 
 ---
 
@@ -79,9 +92,11 @@ psql -U postgres -d banking_db -f database/ddl/001_create_customers.sql
 psql -U postgres -d banking_db -f database/ddl/002_create_accounts.sql
 psql -U postgres -d banking_db -f database/ddl/003_create_transactions.sql
 psql -U postgres -d banking_db -f database/ddl/004_performance_indexes.sql
+psql -U postgres -d banking_db -f database/ddl/005_create_users.sql
+psql -U postgres -d banking_db -f database/ddl/006_add_customer_portal_role.sql
 ```
 
-> `spring.jpa.hibernate.ddl-auto` is `none` in `application.properties` and `validate` in `application-test.properties` (`banking_test_db` automatically initializes `001`–`004` via `spring.sql.init.schema-locations`).
+> `spring.jpa.hibernate.ddl-auto` is `none` in `application.properties` and `validate` in `application-test.properties` (`banking_test_db` automatically initializes `001`–`006` via `spring.sql.init.schema-locations`).
 
 ---
 
@@ -115,6 +130,24 @@ mvn spring-boot:run
 
 The backend listens on `http://localhost:8080`.
 
+### Frontend Web Application (`BankCore`)
+
+From `banking-transaction-system/frontend` (configure `VITE_API_BASE_URL=http://localhost:8080` in `frontend/.env`):
+
+```powershell
+cd banking-transaction-system\frontend
+npm.cmd install
+npm.cmd run dev
+```
+
+The BankCore web interface listens on `http://localhost:5173` and includes:
+- **Admin Dashboard (`/admin`):** Centralized operations console covering Executive KPIs, Customer Administration, Account Administration, Transaction Monitoring, Failed Transactions, all 5 SQL Reports, and Worker Thread Pool / HikariCP System Telemetry.
+- **Open Account Workflow:** Supports **Option A** (search & select existing customer) and **Option B** (create a new customer inline via `POST /api/customers` and auto-select them to continue opening the account).
+- **Backend Authentication, RBAC & Ownership Protection:** Spring Security enforces stateless HS256 JWT authentication, BCrypt password hashing, server-side token revocation (`token_version` incremented on `POST /api/auth/logout`), and strict role authorization across `ADMIN`, `OPERATOR` (legacy operational role), and `CUSTOMER` (`bank_users.customer_id` FK):
+  - **Admin (`ADMIN`):** Bootstrapped strictly from environment variables (`BANKCORE_ADMIN_USERNAME` / `BANKCORE_ADMIN_PASSWORD`) with no public admin signup; authorized across `/api/admin/**`, `/api/system/**`, `/api/dashboard/**`, `/api/reports/**`, `/api/customers/**`, `/api/accounts/**` (including status changes), and `/api/transactions/**`.
+  - **Customer (`CUSTOMER`):** Publicly registers via `POST /api/auth/customer/signup` (enforces `CUSTOMER` role server-side and rejects existing customer emails with `409 Conflict` to prevent account takeover); strictly scoped on the backend (`/api/customer/**`) to their own profile, accounts, balances, deposits/withdrawals, transfers from owned accounts, and transaction history, while receiving `403 Forbidden` on admin/staff/foreign-customer endpoints.
+  - **Frontend Phase Status:** Phase 1 backend security and CORS (`Access-Control-Allow-Origin` for `http://localhost:5173` / `127.0.0.1:5173`, including `401`/`403` responses) are active; Phase 2 will add the frontend Welcome Portal, Admin Login, Customer Login/Signup, and Customer Dashboard screens. All backend transaction guarantees (pessimistic locking, idempotency, balance validation) remain active.
+
 ---
 
 ## 7. Execute APIs (PowerShell `Invoke-RestMethod` Examples)
@@ -124,38 +157,56 @@ The backend listens on `http://localhost:8080`.
 Invoke-RestMethod -Uri "http://localhost:8080/api/v1/health" -Method Get
 ```
 
-### Customers & Accounts
+### Authentication (`ADMIN` / `CUSTOMER`)
 ```powershell
-# Create customer
-Invoke-RestMethod -Uri "http://localhost:8080/api/customers" -Method Post -ContentType "application/json" -Body '{"fullName":"Meera Joshi","email":"meera.joshi@example.com","phone":"9876501234"}'
+# Admin or existing user login -> capture Bearer token
+$login = Invoke-RestMethod -Uri "http://localhost:8080/api/auth/login" -Method Post -ContentType "application/json" -Body '{"username":"your_admin_username","password":"your_admin_password"}'
+$headers = @{ Authorization = "Bearer $($login.token)" }
 
-# Open account
-Invoke-RestMethod -Uri "http://localhost:8080/api/accounts" -Method Post -ContentType "application/json" -Body '{"customerId":1,"accountType":"SAVINGS","initialBalance":5000.00}'
-
-# Lookup account
-Invoke-RestMethod -Uri "http://localhost:8080/api/accounts/1" -Method Get
-
-# Update account status (ACTIVE / INACTIVE / FROZEN)
-Invoke-RestMethod -Uri "http://localhost:8080/api/accounts/1/status" -Method Patch -ContentType "application/json" -Body '{"status":"FROZEN"}'
+# Public Customer signup (always assigns CUSTOMER role and creates an isolated Customer profile)
+$signup = Invoke-RestMethod -Uri "http://localhost:8080/api/auth/customer/signup" -Method Post -ContentType "application/json" -Body '{"username":"cust.one","fullName":"Customer One","email":"cust.one@example.com","phone":"9876543210","password":"StrongPassword#2026"}'
+$custHeaders = @{ Authorization = "Bearer $($signup.token)" }
 ```
 
-### Transactions & Batch Processing
+### Customers & Accounts (Pass `-Headers $headers` with `ADMIN` / `OPERATOR` JWT)
+```powershell
+# Create customer
+Invoke-RestMethod -Uri "http://localhost:8080/api/customers" -Method Post -Headers $headers -ContentType "application/json" -Body '{"fullName":"Meera Joshi","email":"meera.joshi@example.com","phone":"9876501234"}'
+
+# Open account
+Invoke-RestMethod -Uri "http://localhost:8080/api/accounts" -Method Post -Headers $headers -ContentType "application/json" -Body '{"customerId":1,"accountType":"SAVINGS","initialBalance":5000.00}'
+
+# Lookup account
+Invoke-RestMethod -Uri "http://localhost:8080/api/accounts/1" -Method Get -Headers $headers
+
+# Update account status (ADMIN only: ACTIVE / INACTIVE / FROZEN)
+Invoke-RestMethod -Uri "http://localhost:8080/api/accounts/1/status" -Method Patch -Headers $headers -ContentType "application/json" -Body '{"status":"FROZEN"}'
+```
+
+### Customer Self-Service APIs (Pass `-Headers $custHeaders` with `CUSTOMER` JWT)
+```powershell
+Invoke-RestMethod -Uri "http://localhost:8080/api/customer/profile" -Method Get -Headers $custHeaders
+Invoke-RestMethod -Uri "http://localhost:8080/api/customer/accounts" -Method Get -Headers $custHeaders
+Invoke-RestMethod -Uri "http://localhost:8080/api/customer/transactions" -Method Get -Headers $custHeaders
+```
+
+### Transactions & Batch Processing (Pass `-Headers $headers`)
 ```powershell
 # Deposit
-Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/deposit" -Method Post -ContentType "application/json" -Body '{"transactionId":"API-DEP-001","accountId":1,"amount":500.00,"description":"Cash deposit"}'
+Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/deposit" -Method Post -Headers $headers -ContentType "application/json" -Body '{"transactionId":"API-DEP-001","accountId":1,"amount":500.00,"description":"Cash deposit"}'
 
 # Withdrawal
-Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/withdraw" -Method Post -ContentType "application/json" -Body '{"transactionId":"API-WDR-001","accountId":1,"amount":200.00,"description":"ATM withdrawal"}'
+Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/withdraw" -Method Post -Headers $headers -ContentType "application/json" -Body '{"transactionId":"API-WDR-001","accountId":1,"amount":200.00,"description":"ATM withdrawal"}'
 
 # Transfer
-Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/transfer" -Method Post -ContentType "application/json" -Body '{"transactionId":"API-TRF-001","sourceAccountId":1,"destinationAccountId":2,"amount":300.00,"description":"Rent transfer"}'
+Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/transfer" -Method Post -Headers $headers -ContentType "application/json" -Body '{"transactionId":"API-TRF-001","sourceAccountId":1,"destinationAccountId":2,"amount":300.00,"description":"Rent transfer"}'
 
 # Lookup by transactionId and account history
-Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/API-TRF-001" -Method Get
-Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/account/1?page=0&size=20&sortBy=createdAt&sortDir=desc" -Method Get
+Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/API-TRF-001" -Method Get -Headers $headers
+Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/account/1?page=0&size=20&sortBy=createdAt&sortDir=desc" -Method Get -Headers $headers
 
 # Concurrent batch processing
-Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/batch" -Method Post -ContentType "application/json" -Body '{"batchId":"API-BATCH-001","transactions":[{"transactionId":"B-001","type":"DEPOSIT","destinationAccountId":1,"amount":100.00},{"transactionId":"B-002","type":"TRANSFER","sourceAccountId":1,"destinationAccountId":2,"amount":50.00}]}'
+Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/batch" -Method Post -Headers $headers -ContentType "application/json" -Body '{"batchId":"API-BATCH-001","transactions":[{"transactionId":"B-001","type":"DEPOSIT","destinationAccountId":1,"amount":100.00},{"transactionId":"B-002","type":"TRANSFER","sourceAccountId":1,"destinationAccountId":2,"amount":50.00}]}'
 ```
 
 ---
@@ -165,8 +216,8 @@ Invoke-RestMethod -Uri "http://localhost:8080/api/transactions/batch" -Method Po
 From `banking-transaction-system/backend`:
 
 ```powershell
-# Unit & WebMVC slice tests (no PostgreSQL required — 112 passed, 0 failed)
-.\mvnw.cmd test "-Dtest=CustomerServiceTest,AccountServiceTest,TransactionServiceTest,TransactionRecordingServiceTest,BatchTransactionServiceTest,TransactionThreadPoolExecutorTest,CustomerControllerTest,AccountControllerTest,TransactionControllerTest,BatchTransactionControllerTest"
+# Unit, WebMVC & security slice tests (no PostgreSQL required — 179 passed, 0 failed)
+.\mvnw.cmd test "-Dtest=!*IntegrationTest,!*ConcurrencyTest,!*Benchmark*,!BankingSystemApplicationTests"
 
 # Full unit + PostgreSQL integration & concurrency suite (requires banking_test_db & TEST_DB_PASSWORD)
 .\mvnw.cmd test "-Dgroups=!benchmark"

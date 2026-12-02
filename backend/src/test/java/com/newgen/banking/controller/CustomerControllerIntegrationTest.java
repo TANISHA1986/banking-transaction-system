@@ -2,12 +2,15 @@ package com.newgen.banking.controller;
 
 import com.newgen.banking.entity.Customer;
 import com.newgen.banking.repository.CustomerRepository;
+import com.newgen.banking.security.TestSecurityMockMvcConfig;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
+import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,6 +30,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Transactional
+@Import(TestSecurityMockMvcConfig.class)
+@WithMockUser(username = "integration-admin", roles = "ADMIN")
 class CustomerControllerIntegrationTest {
 
     @Autowired

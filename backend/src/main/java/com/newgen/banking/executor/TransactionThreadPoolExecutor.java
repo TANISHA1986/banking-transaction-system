@@ -13,6 +13,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Bounded, named, lifecycle-managed thread pool for concurrent transaction processing.
@@ -43,6 +44,7 @@ public class TransactionThreadPoolExecutor implements SmartLifecycle {
     private static final Logger log = LoggerFactory.getLogger(TransactionThreadPoolExecutor.class);
 
     private final TransactionExecutorProperties props;
+    private final AtomicLong rejectedTaskCount = new AtomicLong(0);
     private volatile ThreadPoolExecutor executor;
     private volatile boolean running = false;
 
@@ -65,6 +67,7 @@ public class TransactionThreadPoolExecutor implements SmartLifecycle {
         ThreadFactory namedFactory = new BankingThreadFactory(props.getThreadNamePrefix());
 
         RejectedExecutionHandler rejectHandler = (runnable, pool) -> {
+            rejectedTaskCount.incrementAndGet();
             throw new TaskRejectedException(
                     "Transaction task rejected — pool and queue are both saturated. "
                             + "Active=" + pool.getActiveCount()
@@ -134,12 +137,19 @@ public class TransactionThreadPoolExecutor implements SmartLifecycle {
     // ── Metrics accessors (for benchmarking and batch result) ─────────────────
 
     public int getActiveCount()   { return executor != null ? executor.getActiveCount() : 0; }
+    public int getPoolSize()      { return executor != null ? executor.getPoolSize() : 0; }
     public int getQueueSize()     { return executor != null ? executor.getQueue().size() : 0; }
+    public int getRemainingQueueCapacity() {
+        return executor != null ? executor.getQueue().remainingCapacity() : props.getQueueCapacity();
+    }
     public int getCorePoolSize()  { return props.getCorePoolSize(); }
     public int getMaxPoolSize()   { return props.getMaxPoolSize(); }
     public int getQueueCapacity() { return props.getQueueCapacity(); }
     public long getCompletedTaskCount() {
         return executor != null ? executor.getCompletedTaskCount() : 0;
+    }
+    public long getRejectedTaskCount() {
+        return rejectedTaskCount.get();
     }
 
     // ── Inner: named thread factory ───────────────────────────────────────────

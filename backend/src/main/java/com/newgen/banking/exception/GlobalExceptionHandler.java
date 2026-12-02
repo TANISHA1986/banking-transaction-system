@@ -9,6 +9,8 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -173,6 +175,27 @@ public class GlobalExceptionHandler {
             HttpServletRequest request) {
         log.debug("Endpoint not found on path={} errorCategory=ENDPOINT_NOT_FOUND", request.getRequestURI());
         return buildErrorResponse(HttpStatus.NOT_FOUND, "Requested endpoint not found", request, null);
+    }
+
+    @ExceptionHandler(AuthenticationException.class)
+    public ResponseEntity<ApiErrorResponse> handleAuthenticationException(
+            AuthenticationException ex,
+            HttpServletRequest request) {
+        log.warn("Authentication failed on path={} errorCategory=UNAUTHORIZED", request.getRequestURI());
+        return buildErrorResponse(HttpStatus.UNAUTHORIZED, ex.getMessage(), request, null);
+    }
+
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<ApiErrorResponse> handleAccessDenied(
+            AccessDeniedException ex,
+            HttpServletRequest request) {
+        log.warn("Forbidden access on path={} errorCategory=FORBIDDEN", request.getRequestURI());
+        return buildErrorResponse(
+                HttpStatus.FORBIDDEN,
+                "You do not have permission to perform this operation",
+                request,
+                null
+        );
     }
 
     @ExceptionHandler(Exception.class)

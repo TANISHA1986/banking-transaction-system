@@ -15,7 +15,7 @@ public class HealthController {
 
         return Map.of(
                 "status", "UP",
-                "application", "Banking Transaction System",
+                "application", "BankCore",
                 "message", "Backend is running successfully"
         );
     }
