@@ -30,14 +30,41 @@ Service Layer
 PostgreSQL (customers, accounts, bank_transactions, transaction_audits, failed_transactions, bank_users)
 ```
 
-Detailed design documents:
-- Architecture: [docs/architecture.md](docs/architecture.md)
-- Database Design: [docs/database-design.md](docs/database-design.md)
-- Concurrency Design: [docs/concurrency-design.md](docs/concurrency-design.md)
-- Thread Pool & Batch Design: [docs/thread-pool-design.md](docs/thread-pool-design.md)
-- Testing Strategy: [docs/testing-strategy.md](docs/testing-strategy.md)
-- SQL Performance Analysis: [docs/sql-performance-analysis.md](docs/sql-performance-analysis.md)
-- Completion Checklist: [docs/assignment-completion-checklist.md](docs/assignment-completion-checklist.md)
+### Documentation Index
+
+- **Project Overview:** [Project Overview](docs/PROJECT_OVERVIEW.md)
+- **Architecture & Design:**
+  - [System Architecture](docs/architecture/SYSTEM_ARCHITECTURE.md)
+  - [High-Level Design (HLD)](docs/architecture/HIGH_LEVEL_DESIGN.md)
+  - [Low-Level Design (LLD)](docs/architecture/LOW_LEVEL_DESIGN.md)
+  - [Entity-Relationship (ER) Diagram](docs/architecture/ER_DIAGRAM.md)
+  - [Workflow Diagrams](docs/architecture/WORKFLOW_DIAGRAM.md)
+- **Database & SQL Reports:**
+  - [Database Design](docs/database/DATABASE_DESIGN.md)
+  - [Database Schema Reference](docs/database/DATABASE_SCHEMA.md)
+  - [SQL Analytical Reports (01–05)](docs/database/SQL_REPORTS.md)
+  - [Index & Query Plan Analysis](docs/database/INDEX_AND_QUERY_ANALYSIS.md)
+- **Performance & Concurrency Scaling:**
+  - [Performance Benchmark Report (50k)](docs/performance/PERFORMANCE_BENCHMARK_REPORT.md)
+  - [Thread Scaling Analysis](docs/performance/THREAD_SCALING_ANALYSIS.md)
+  - [Bottleneck Analysis](docs/performance/BOTTLENECK_ANALYSIS.md)
+- **Logging & Audit Forensics:**
+  - [Logging Report](docs/logs/LOGGING_REPORT.md)
+  - [Sample Application Logs](docs/logs/SAMPLE_APPLICATION_LOGS.md)
+  - [Error & Audit Report](docs/logs/ERROR_AND_AUDIT_REPORT.md)
+- **Testing & Verification:**
+  - [Testing Report Summary](docs/testing/TESTING_REPORT.md)
+  - [Unit, WebMVC & Frontend Test Report](docs/testing/UNIT_TEST_REPORT.md)
+  - [PostgreSQL Integration Test Report](docs/testing/INTEGRATION_TEST_REPORT.md)
+  - [Concurrency Test Report](docs/testing/CONCURRENCY_TEST_REPORT.md)
+- **End-to-End Workflows:**
+  - [Customer Registration Workflow](docs/workflows/CUSTOMER_REGISTRATION_WORKFLOW.md)
+  - [Authentication Workflow](docs/workflows/AUTHENTICATION_WORKFLOW.md)
+  - [Deposit Workflow](docs/workflows/DEPOSIT_WORKFLOW.md)
+  - [Withdrawal Workflow](docs/workflows/WITHDRAWAL_WORKFLOW.md)
+  - [Fund Transfer Workflow](docs/workflows/FUND_TRANSFER_WORKFLOW.md)
+  - [Transaction Idempotency Workflow](docs/workflows/TRANSACTION_IDEMPOTENCY_WORKFLOW.md)
+- **API & Legacy Reference Docs:** [API Documentation](docs/api-documentation.md) | [Thread Pool Design](docs/thread-pool-design.md) | [Assignment Checklist](docs/assignment-completion-checklist.md)
 
 ---
 
@@ -146,7 +173,7 @@ The BankCore web interface listens on `http://localhost:5173` and includes:
 - **Backend Authentication, RBAC & Ownership Protection:** Spring Security enforces stateless HS256 JWT authentication, BCrypt password hashing, server-side token revocation (`token_version` incremented on `POST /api/auth/logout`), and strict role authorization across `ADMIN`, `OPERATOR` (legacy operational role), and `CUSTOMER` (`bank_users.customer_id` FK):
   - **Admin (`ADMIN`):** Bootstrapped strictly from environment variables (`BANKCORE_ADMIN_USERNAME` / `BANKCORE_ADMIN_PASSWORD`) with no public admin signup; authorized across `/api/admin/**`, `/api/system/**`, `/api/dashboard/**`, `/api/reports/**`, `/api/customers/**`, `/api/accounts/**` (including status changes), and `/api/transactions/**`.
   - **Customer (`CUSTOMER`):** Publicly registers via `POST /api/auth/customer/signup` (enforces `CUSTOMER` role server-side and rejects existing customer emails with `409 Conflict` to prevent account takeover); strictly scoped on the backend (`/api/customer/**`) to their own profile, accounts, balances, deposits/withdrawals, transfers from owned accounts, and transaction history, while receiving `403 Forbidden` on admin/staff/foreign-customer endpoints.
-  - **Frontend Phase Status:** Phase 1 backend security and CORS (`Access-Control-Allow-Origin` for `http://localhost:5173` / `127.0.0.1:5173`, including `401`/`403` responses) are active; Phase 2 will add the frontend Welcome Portal, Admin Login, Customer Login/Signup, and Customer Dashboard screens. All backend transaction guarantees (pessimistic locking, idempotency, balance validation) remain active.
+  - **Frontend Authentication & Portals:** Phase 1 backend security/CORS and Phase 2 frontend portals (`WelcomePage`, `/admin/login`, `/customer/login`, `/customer/signup`, role-scoped `Sidebar`/`Topbar`, `ProtectedRoute`, and the full self-service Customer Dashboard, Accounts, Payments, Transactions, and Profile portal) are implemented and verified. All backend transaction guarantees (pessimistic locking, idempotency, balance validation) remain active.
 
 ---
 
