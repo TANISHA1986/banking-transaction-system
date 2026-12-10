@@ -52,6 +52,11 @@ public class AdminUserService {
 
     @Transactional
     public UserSummaryDto createUser(CreateUserRequest request, String actorUsername) {
+        if (request.confirmPassword() == null || !request.password().equals(request.confirmPassword())) {
+            log.warn("op=ADMIN_CREATE_USER actor={} result=REJECTED reason=PASSWORD_MISMATCH",
+                    actorUsername != null ? actorUsername : "system");
+            throw new IllegalArgumentException("Passwords do not match.");
+        }
         String normalizedUsername = request.username().trim().toLowerCase(Locale.ROOT);
         String normalizedFullName = request.fullName().trim();
         String normalizedEmail = request.email().trim().toLowerCase(Locale.ROOT);

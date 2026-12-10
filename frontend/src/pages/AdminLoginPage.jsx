@@ -181,7 +181,8 @@ export function AdminLoginPage() {
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0B1F3A]" />
         <p>
           Public administrator registration is disabled. Admin accounts are provisioned strictly via
-          server configuration or an existing administrator.
+          server configuration or an existing administrator, and password creation or updates with
+          confirmation occur inside the authenticated Admin Settings console.
         </p>
       </div>
     </AuthPortalShell>

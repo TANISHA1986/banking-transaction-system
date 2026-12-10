@@ -67,7 +67,9 @@ public class TransactionThreadPoolExecutor implements SmartLifecycle {
         ThreadFactory namedFactory = new BankingThreadFactory(props.getThreadNamePrefix());
 
         RejectedExecutionHandler rejectHandler = (runnable, pool) -> {
-            rejectedTaskCount.incrementAndGet();
+            long rejectedTotal = rejectedTaskCount.incrementAndGet();
+            log.warn("Transaction task rejected — active={} queue={}/{} rejectedTotal={}",
+                    pool.getActiveCount(), pool.getQueue().size(), props.getQueueCapacity(), rejectedTotal);
             throw new TaskRejectedException(
                     "Transaction task rejected — pool and queue are both saturated. "
                             + "Active=" + pool.getActiveCount()

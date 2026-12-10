@@ -81,6 +81,17 @@ class ReportControllerTest {
                 .andExpect(jsonPath("$.totalFailedTransactions").value(5))
                 .andExpect(jsonPath("$.categories[0].errorCategory").value("INSUFFICIENT_BALANCE"))
                 .andExpect(jsonPath("$.categories[0].transactionCount").value(3));
+
+        LocalDate from = LocalDate.of(2026, 12, 1);
+        LocalDate to = LocalDate.of(2026, 12, 10);
+        when(reportService.getFailedTransactionsByCategory(from, to))
+                .thenReturn(new FailedCategoryAnalyticsResponse(0L, List.of()));
+        mockMvc.perform(get("/api/reports/failed-by-category")
+                        .param("fromDate", "2026-12-01")
+                        .param("toDate", "2026-12-10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalFailedTransactions").value(0))
+                .andExpect(jsonPath("$.categories.length()").value(0));
     }
 
     @Test

@@ -380,7 +380,7 @@ public class BatchTransactionService {
             MDC.put("acct", account);
 
             try {
-
+                log.debug("Worker executing batch transaction");
                 return switch (item.type()) {
 
                     case DEPOSIT -> transactionService.deposit(

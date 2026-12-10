@@ -1,5 +1,6 @@
 package com.newgen.banking.controller;
 
+import com.newgen.banking.dto.ChangePasswordRequest;
 import com.newgen.banking.dto.CustomerSignupRequest;
 import com.newgen.banking.dto.LoginRequest;
 import com.newgen.banking.dto.LoginResponse;
@@ -59,5 +60,13 @@ public class AuthController {
     public ResponseEntity<Map<String, String>> logout(Authentication authentication) {
         authService.logout(authentication.getName());
         return ResponseEntity.ok(Map.of("message", "Logged out successfully"));
+    }
+
+    @PostMapping("/change-password")
+    public ResponseEntity<Map<String, String>> changePassword(
+            Authentication authentication,
+            @Valid @RequestBody ChangePasswordRequest request) {
+        authService.changePassword(authentication.getName(), request);
+        return ResponseEntity.ok(Map.of("message", "Password updated successfully."));
     }
 }

@@ -39,4 +39,13 @@ export const authApi = {
     const { data } = await apiClient.post('/api/auth/logout');
     return data;
   },
+
+  async changePassword({ currentPassword, newPassword, confirmPassword }) {
+    const { data } = await apiClient.post('/api/auth/change-password', {
+      currentPassword,
+      newPassword,
+      confirmPassword,
+    });
+    return data;
+  },
 };

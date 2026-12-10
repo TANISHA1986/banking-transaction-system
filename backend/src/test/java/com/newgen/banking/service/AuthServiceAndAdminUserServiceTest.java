@@ -1,5 +1,6 @@
 package com.newgen.banking.service;
 
+import com.newgen.banking.dto.ChangePasswordRequest;
 import com.newgen.banking.dto.CreateUserRequest;
 import com.newgen.banking.dto.CustomerSignupRequest;
 import com.newgen.banking.dto.LoginRequest;
@@ -73,6 +74,7 @@ class AuthServiceAndAdminUserServiceTest {
                         "Meera Joshi",
                         "TELLER@BankCore.local",
                         "StrongPass#2026",
+                        "StrongPass#2026",
                         UserRole.OPERATOR
                 ),
                 "admin"
@@ -96,8 +98,40 @@ class AuthServiceAndAdminUserServiceTest {
 
         assertThrows(DuplicateResourceException.class, () ->
                 adminUserService.createUser(
-                        new CreateUserRequest("dup", "Dup User", "dup@bankcore.local", "Password#1", UserRole.OPERATOR),
+                        new CreateUserRequest("dup", "Dup User", "dup@bankcore.local",
+                                "Password#1", "Password#1", UserRole.OPERATOR),
                         "admin"));
+
+        assertThrows(IllegalArgumentException.class, () ->
+                adminUserService.createUser(
+                        new CreateUserRequest("bad.pwd", "Mismatch User", "mismatch@bankcore.local",
+                                "Password#1", "Different#2", UserRole.ADMIN),
+                        "admin"));
+    }
+
+    @Test
+    void changePassword_ShouldValidateCurrentAndConfirmPasswordAndHashWithBcrypt() {
+        AuthService authService = new AuthService(
+                authenticationManager, bankUserRepository, customerRepository, passwordEncoder, jwtService);
+        BankUser admin = buildUser(1L, "admin", UserRole.ADMIN, 1L);
+        admin.setPasswordHash(passwordEncoder.encode("CurrentPass#2026"));
+
+        assertThrows(IllegalArgumentException.class, () ->
+                authService.changePassword("admin",
+                        new ChangePasswordRequest("CurrentPass#2026", "NewSecret#2026", "Mismatch#2026")));
+
+        when(bankUserRepository.findByUsernameIgnoreCase("admin")).thenReturn(Optional.of(admin));
+        assertThrows(InvalidTransactionException.class, () ->
+                authService.changePassword("admin",
+                        new ChangePasswordRequest("WrongPass#999", "NewSecret#2026", "NewSecret#2026")));
+
+        when(bankUserRepository.save(any(BankUser.class))).thenAnswer(inv -> inv.getArgument(0));
+        authService.changePassword("admin",
+                new ChangePasswordRequest("CurrentPass#2026", "NewSecret#2026", "NewSecret#2026"));
+
+        assertTrue(passwordEncoder.matches("NewSecret#2026", admin.getPasswordHash()));
+        assertFalse(passwordEncoder.matches("CurrentPass#2026", admin.getPasswordHash()));
+        verify(bankUserRepository).save(admin);
     }
 
     @Test

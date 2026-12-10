@@ -27,3 +27,5 @@ desktop.ini
 
 # Logs
 *.log
+logs/
+*.log.gz

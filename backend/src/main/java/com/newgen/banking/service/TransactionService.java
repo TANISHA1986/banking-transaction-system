@@ -99,6 +99,7 @@ public class TransactionService {
             String transactionId = resolveUniqueTransactionId(request.transactionId());
             MDC.put("txId", transactionId);
             String description = normalizeDescription(request.description());
+            log.info("Transaction started amount={}", amount);
 
             // ── 1. Lock the destination account row (SELECT … FOR UPDATE) ──────
             log.debug("Acquiring pessimistic lock");
@@ -156,6 +157,7 @@ public class TransactionService {
             String transactionId = resolveUniqueTransactionId(request.transactionId());
             MDC.put("txId", transactionId);
             String description = normalizeDescription(request.description());
+            log.info("Transaction started amount={}", amount);
 
             // ── 1. Lock the source account row (SELECT … FOR UPDATE) ───────────
             log.debug("Acquiring pessimistic lock");
@@ -231,6 +233,7 @@ public class TransactionService {
             String transactionId = resolveUniqueTransactionId(request.transactionId());
             MDC.put("txId", transactionId);
             String description = normalizeDescription(request.description());
+            log.info("Transaction started amount={}", amount);
 
             // ── 1. Lock BOTH account rows in ascending ID order (deadlock-safe) ─
             List<Long> orderedIds = new ArrayList<>(List.of(
@@ -378,7 +381,7 @@ public class TransactionService {
         // Fast-path check (not atomic — the DB unique constraint is the real guard)
         if (bankTransactionRepository.existsByTransactionId(transactionId)) {
             MDC.put("txId", transactionId);
-            log.warn("Duplicate transaction rejected result=REJECTED errorCategory=DUPLICATE_TRANSACTION");
+            log.warn("Duplicate transaction detected result=REJECTED errorCategory=DUPLICATE_TRANSACTION rolledBack=true");
             throw new DuplicateTransactionException(
                     "Duplicate transaction request rejected for transactionId: " + transactionId);
         }

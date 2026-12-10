@@ -4,19 +4,23 @@
 
 BankCore uses **SLF4J** (`org.slf4j.Logger`) backed by **Logback** configured in [`backend/src/main/resources/logback-spring.xml`](../../backend/src/main/resources/logback-spring.xml).
 
-### Configured Console Appender Pattern
+### Configured Console & Rolling File Appenders (`logback-spring.xml`)
 ```xml
+<property name="LOG_DIR" value="${LOG_PATH:-logs}"/>
 <property name="LOG_PATTERN"
           value="%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] %logger{36} [batchId=%X{batchId:-NONE} txId=%X{txId:-NONE} op=%X{op:-NONE} acct=%X{acct:-NONE}] - %msg%n"/>
 ```
+- **`CONSOLE`:** Real-time terminal output (`System.out`).
+- **`FILE` (`RollingFileAppender` + `SizeAndTimeBasedRollingPolicy`):** Writes `${LOG_DIR}/bankcore-app.log`, rolls into `${LOG_DIR}/archive/bankcore-app.%d{yyyy-MM-dd}.%i.log.gz` with `maxFileSize = 10MB`, `maxHistory = 30` days, and `totalSizeCap = 1GB`.
 
 ### Logger Levels (`logback-spring.xml`)
 | Logger / Package | Configured Level | Rationale |
 |---|---|---|
-| `com.newgen.banking` | `INFO` | Captures auth events, entity creation, batch lifecycle, committed/failed transactions, and security rejections |
+| `com.newgen.banking` | `INFO` | Captures auth events, entity creation, batch lifecycle, transaction lifecycle (`started`, `completed`, `failed`, `rolled back`), account requests/approvals, and security rejections |
 | `com.zaxxer.hikari` | `INFO` | Tracks HikariCP pool initialization and connection warnings without query noise |
 | `org.hibernate.SQL` | `WARN` | Suppresses verbose SQL dumps in standard `INFO` logs (`spring.jpa.show-sql=false`) |
-| `root` | `INFO` | Console output (`CONSOLE` appender) |
+| `org.springframework.security` | `WARN` | Keeps filter-chain noise low while logging authorization/authentication failures in `GlobalExceptionHandler` / `AuthService` |
+| `root` | `INFO` | Emits to both `CONSOLE` and rolling `FILE` appenders |
 
 ---
 

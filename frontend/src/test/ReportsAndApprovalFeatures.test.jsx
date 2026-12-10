@@ -33,6 +33,7 @@ vi.mock('../api/reportsApi', () => ({
   reportsApi: {
     getTopAccounts: vi.fn(),
     getFailedByReason: vi.fn(),
+    getFailedByCategory: vi.fn(),
     getDailyVolume: vi.fn(),
     getHighActivityAccounts: vi.fn(),
     getCustomerHistory: vi.fn(),
@@ -226,5 +227,118 @@ describe('New Enterprise Features UI Verification (Features 1, 2, and 4)', () =>
       expect(reportsApi.getHighActivityAccounts).toHaveBeenCalledWith(25)
     );
     expect(screen.getByText('NG1000000007')).toBeInTheDocument();
+  });
+
+  it('Task 3 Reports Verification: verifies Failed by Reason category grouping/date filter/drill-down, Daily Volume, Top Accounts, Customer History, and error/empty states', async () => {
+    customersApi.getAllCustomers.mockResolvedValue([
+      { id: 1, fullName: 'Aarav Sharma', email: 'aarav@example.com' },
+    ]);
+    reportsApi.getTopAccounts.mockResolvedValue([
+      {
+        accountId: 1,
+        accountNumber: 'NG1000000001',
+        accountType: 'SAVINGS',
+        accountStatus: 'ACTIVE',
+        customerName: 'Aarav Sharma',
+        currentBalance: 40000,
+        totalTransactions: 14,
+        totalMonetaryVolume: 155000,
+      },
+    ]);
+    reportsApi.getFailedByCategory.mockResolvedValue({
+      totalFailedTransactions: 5,
+      categories: [
+        {
+          errorCategory: 'INSUFFICIENT_BALANCE',
+          transactionCount: 3,
+          attemptedAmount: 9000,
+          percentageOfFailures: 60,
+        },
+        {
+          errorCategory: 'DUPLICATE_TRANSACTION',
+          transactionCount: 2,
+          attemptedAmount: 1000,
+          percentageOfFailures: 40,
+        },
+      ],
+    });
+    transactionsApi.searchFailedTransactions.mockResolvedValue({
+      content: [
+        {
+          id: 88,
+          transactionId: 'FAIL-DRILL-88',
+          transactionType: 'WITHDRAWAL',
+          failureReason: 'Insufficient funds on NG1000000001',
+          amount: 3000,
+          failedAt: '2026-12-10T11:00:00',
+        },
+      ],
+      page: 0,
+      size: 8,
+      totalElements: 1,
+      totalPages: 1,
+      first: true,
+      last: true,
+    });
+    reportsApi.getDailyVolume.mockRejectedValueOnce(new Error('Invalid date range')).mockResolvedValueOnce([]);
+    reportsApi.getCustomerHistory.mockResolvedValue([
+      {
+        transactionId: 'HIST-TX-1',
+        transactionType: 'DEPOSIT',
+        sourceAccountNumber: null,
+        destinationAccountNumber: 'NG1000000001',
+        amount: 5000,
+        status: 'SUCCESS',
+        processedByThread: 'txn-worker-1',
+        processingDurationMs: 6,
+        transactionTimestamp: '2026-12-10T09:00:00',
+      },
+    ]);
+
+    render(
+      <MemoryRouter>
+        <ReportsAnalyticsPage />
+      </MemoryRouter>
+    );
+
+    // Report 1: Top Accounts renders live rows
+    await waitFor(() => expect(screen.getByText('NG1000000001')).toBeInTheDocument());
+    expect(screen.getByText('₹1,55,000.00')).toBeInTheDocument();
+
+    // Report 2: Failed by Reason shows grouped categories + Total Failed Transactions + Date Filter + Drill-Down
+    fireEvent.click(screen.getByRole('button', { name: /2\. Failed by Reason/i }));
+    await waitFor(() =>
+      expect(screen.getByText('Total Failed Transactions: 5')).toBeInTheDocument()
+    );
+    expect(screen.getByText('INSUFFICIENT_BALANCE')).toBeInTheDocument();
+    expect(screen.getByText('DUPLICATE_TRANSACTION')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('From date'), { target: { value: '2026-12-01' } });
+    await waitFor(() =>
+      expect(reportsApi.getFailedByCategory).toHaveBeenCalledWith({
+        fromDate: '2026-12-01',
+        toDate: '',
+      })
+    );
+
+    fireEvent.click(screen.getByText('INSUFFICIENT_BALANCE'));
+    await waitFor(() =>
+      expect(transactionsApi.searchFailedTransactions).toHaveBeenCalledWith(
+        expect.objectContaining({ errorCategory: 'INSUFFICIENT_BALANCE', fromDate: '2026-12-01' })
+      )
+    );
+    await waitFor(() => expect(screen.getByText('FAIL-DRILL-88')).toBeInTheDocument());
+
+    // Report 3: ErrorState renders & retry recovers to EmptyState
+    fireEvent.click(screen.getByRole('button', { name: /3\. Daily Volume by Type/i }));
+    await waitFor(() =>
+      expect(screen.getByText('Unable to execute analytical report')).toBeInTheDocument()
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }));
+    await waitFor(() => expect(screen.getByText('No analytical rows returned')).toBeInTheDocument());
+
+    // Report 5: Customer History renders thread telemetry & transaction ID
+    fireEvent.click(screen.getByRole('button', { name: /5\. Customer History/i }));
+    await waitFor(() => expect(screen.getByText('HIST-TX-1')).toBeInTheDocument());
   });
 });

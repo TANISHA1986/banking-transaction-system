@@ -369,6 +369,8 @@ For bean validation failures (`400 Bad Request`), the `validationErrors` map con
 ### 9.1 Authentication & Signup (`/api/auth`)
 - `POST /api/auth/login` $\to$ Authenticates `ADMIN`, `OPERATOR`, or `CUSTOMER` via BCrypt + issues HS256 JWT (`Authorization: Bearer <token>`).
 - `POST /api/auth/customer/signup` $\to$ Public `CUSTOMER` signup requiring `username`, `fullName`, `email`, optional `phone`, `password` (8–128 chars), and `confirmPassword` (validated to match `password`; rejects mismatch with `400 Bad Request` `"Passwords do not match."`; `confirmPassword` is never persisted or logged). Rejects duplicate customer email takeover with `409 Conflict`. Creates `customers` + `bank_users` (`CUSTOMER`) with **0 bank accounts**.
+- `POST /api/auth/change-password` $\to$ Authenticated (`ADMIN`, `OPERATOR`, or `CUSTOMER`) password update requiring `currentPassword`, `newPassword` (8–128 chars), and `confirmPassword` (validated to match `newPassword` cleanly with `"Passwords do not match."`).
+- `POST /api/admin/users` (`ADMIN` Role Only) $\to$ Internal `ADMIN`/`OPERATOR`/`CUSTOMER` account provisioning requiring `username`, `fullName`, `email`, `password` (8–128 chars), matching `confirmPassword`, and `role`. Public admin signup remains intentionally disabled.
 - `GET /api/auth/me`, `GET /api/auth/validate`, `POST /api/auth/logout` $\to$ Session inspection and server-side `token_version` revocation.
 
 ### 9.2 Customer Account Opening Requests (`/api/customer` — `CUSTOMER` Role Only)

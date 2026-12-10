@@ -69,7 +69,7 @@ public class TransactionRecordingService {
                 TransactionStatus.SUCCESS, description, null);
         BankTransaction savedTx = saveBankTransaction(tx);
         long durationMs = saveAudit(savedTx, TransactionStatus.SUCCESS, startNanos, details);
-        log.info("Committed accountRef={} result=SUCCESS durationMs={}",
+        log.info("Transaction completed successfully accountRef={} result=SUCCESS durationMs={}",
                 formatAccountRef(source, destination), durationMs);
         return savedTx;
     }
@@ -103,7 +103,7 @@ public class TransactionRecordingService {
         failed.setFailureReason(reason);
         failedTransactionRepository.save(failed);
 
-        log.warn("Recorded failure accountRef={} result={} durationMs={} errorCategory={}",
+        log.warn("Transaction failed and rolled back outer tx accountRef={} result={} durationMs={} errorCategory={}",
                 formatAccountRef(source, destination), status, durationMs, errorCategory);
         log.debug("Failure detail: {}", reason);
         return savedTx;
@@ -116,6 +116,7 @@ public class TransactionRecordingService {
             return bankTransactionRepository.save(tx);
         } catch (DataIntegrityViolationException ex) {
             if (isDuplicateTransactionViolation(ex)) {
+                log.warn("Duplicate transaction detected at DB constraint result=REJECTED errorCategory=DUPLICATE_TRANSACTION rolledBack=true");
                 throw new DuplicateTransactionException(
                         "Duplicate transaction request rejected for transactionId: " + tx.getTransactionId(), ex);
             }

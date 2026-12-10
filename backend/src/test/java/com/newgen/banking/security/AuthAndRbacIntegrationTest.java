@@ -126,7 +126,23 @@ class AuthAndRbacIntegrationTest {
         String adminToken = adminJson.get("token").asText();
         assertFalse(adminLogin.getResponse().getContentAsString().contains("passwordHash"));
 
-        // 3. ADMIN creates OPERATOR user (no public signup)
+        // 3. ADMIN creates OPERATOR user (no public signup); mismatched confirmPassword rejected
+        mockMvc.perform(post("/api/admin/users")
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "username": "teller.mismatch",
+                                  "fullName": "Mismatch Teller",
+                                  "email": "mismatch@bankcore.local",
+                                  "password": "OperatorSecret#2026",
+                                  "confirmPassword": "DifferentSecret#2026",
+                                  "role": "OPERATOR"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Passwords do not match."));
+
         mockMvc.perform(post("/api/admin/users")
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -136,6 +152,7 @@ class AuthAndRbacIntegrationTest {
                                   "fullName": "Teller One",
                                   "email": "teller.one@bankcore.local",
                                   "password": "OperatorSecret#2026",
+                                  "confirmPassword": "OperatorSecret#2026",
                                   "role": "OPERATOR"
                                 }
                                 """))

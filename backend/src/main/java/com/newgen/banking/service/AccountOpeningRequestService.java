@@ -24,6 +24,7 @@ import com.newgen.banking.repository.CustomerRepository;
 import com.newgen.banking.service.AccountOpeningEmailService.NotificationResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -107,10 +108,20 @@ public class AccountOpeningRequestService {
         entity.setNotificationStatus(NotificationStatus.NOT_APPLICABLE);
 
         try {
-            AccountOpeningRequest saved = requestRepository.saveAndFlush(entity);
-            log.info("op=SUBMIT_ACCOUNT_REQUEST requestId={} customerId={} accountType={} status=PENDING",
-                    saved.getRequestId(), customer.getId(), saved.getAccountType());
-            return AccountOpeningRequestResponse.from(saved);
+            String prevTxId = MDC.get("txId");
+            String prevOp = MDC.get("op");
+            String prevAcct = MDC.get("acct");
+            MDC.put("txId", requestId);
+            MDC.put("op", "SUBMIT_ACCOUNT_REQUEST");
+            MDC.put("acct", "CUST-" + customer.getId());
+            try {
+                AccountOpeningRequest saved = requestRepository.saveAndFlush(entity);
+                log.info("op=SUBMIT_ACCOUNT_REQUEST requestId={} customerId={} accountType={} status=PENDING",
+                        saved.getRequestId(), customer.getId(), saved.getAccountType());
+                return AccountOpeningRequestResponse.from(saved);
+            } finally {
+                restoreMdc(prevTxId, prevOp, prevAcct);
+            }
         } catch (DataIntegrityViolationException ex) {
             throw new DuplicateResourceException(
                     "You already have a PENDING " + payload.accountType()
@@ -194,8 +205,8 @@ public class AccountOpeningRequestService {
             req.setNotificationSentAt(null);
             AccountOpeningRequest saved = requestRepository.saveAndFlush(req);
 
-            log.info("op=APPROVE_ACCOUNT_REQUEST requestId={} customerId={} accountId={} adminId={} status=APPROVED",
-                    saved.getRequestId(), customer.getId(), createdAccount.id(), admin.getId());
+            log.info("op=APPROVE_ACCOUNT_REQUEST requestId={} customerId={} accountId={} accountNumber={} adminId={} status=APPROVED",
+                    saved.getRequestId(), customer.getId(), createdAccount.id(), createdAccount.accountNumber(), admin.getId());
 
             return new AccountOpeningRequestResponse(
                     saved.getId(),
@@ -356,6 +367,20 @@ public class AccountOpeningRequestService {
     private static void validatePositiveId(Long id) {
         if (id == null || id <= 0) {
             throw new IllegalArgumentException("Request ID must be a positive number");
+        }
+    }
+
+    private static void restoreMdc(String prevTxId, String prevOp, String prevAcct) {
+        restoreKey("txId", prevTxId);
+        restoreKey("op", prevOp);
+        restoreKey("acct", prevAcct);
+    }
+
+    private static void restoreKey(String key, String previousValue) {
+        if (previousValue == null) {
+            MDC.remove(key);
+        } else {
+            MDC.put(key, previousValue);
         }
     }
 }
