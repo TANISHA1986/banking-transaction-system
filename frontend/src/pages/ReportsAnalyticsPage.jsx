@@ -41,6 +41,8 @@ export function ReportsAnalyticsPage({ embedded = false }) {
   const [activeTab, setActiveTab] = useState('top-accounts');
   const [limit, setLimit] = useState(10);
   const [minTxCount, setMinTxCount] = useState(10);
+  const [minTxInput, setMinTxInput] = useState('10');
+  const [minTxValidationError, setMinTxValidationError] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [customers, setCustomers] = useState([]);
@@ -109,6 +111,34 @@ export function ReportsAnalyticsPage({ embedded = false }) {
           }, {})
         )
       : [];
+
+  const handleHighActivityApply = async (e) => {
+    e.preventDefault();
+    const trimmed = String(minTxInput ?? '').trim();
+    if (!trimmed) {
+      setMinTxValidationError('Please enter a positive whole number for minimum successful transactions.');
+      return;
+    }
+    if (!/^-?\d+$/.test(trimmed)) {
+      setMinTxValidationError('Enter a valid positive whole number (decimals or letters are not allowed).');
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+      setMinTxValidationError('Minimum successful transactions must be a positive whole number greater than 0.');
+      return;
+    }
+    if (parsed > 1000000) {
+      setMinTxValidationError('Maximum threshold is 1,000,000 transactions.');
+      return;
+    }
+    setMinTxValidationError('');
+    if (parsed === minTxCount) {
+      await loadReport();
+    } else {
+      setMinTxCount(parsed);
+    }
+  };
 
   const getColumns = () => {
     if (activeTab === 'top-accounts') {
@@ -413,20 +443,40 @@ export function ReportsAnalyticsPage({ embedded = false }) {
         )}
 
         {activeTab === 'high-activity' && (
-          <label className="inline-flex items-center gap-2 text-xs text-slate-600">
-            <span className="font-semibold">Minimum Successful Transactions (&gt; N):</span>
-            <select
-              value={minTxCount}
-              onChange={(e) => setMinTxCount(Number(e.target.value))}
-              className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800"
-            >
-              {[0, 3, 5, 10, 20, 50].map((n) => (
-                <option key={n} value={n}>
-                  &gt; {n} transactions
-                </option>
-              ))}
-            </select>
-          </label>
+          <form onSubmit={handleHighActivityApply} className="space-y-1.5" noValidate>
+            <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-600">
+              <label htmlFor="min-tx-threshold" className="font-semibold">
+                Minimum Successful Transactions:
+              </label>
+              <input
+                id="min-tx-threshold"
+                type="text"
+                inputMode="numeric"
+                value={minTxInput}
+                onChange={(e) => {
+                  setMinTxInput(e.target.value);
+                  if (minTxValidationError) setMinTxValidationError('');
+                }}
+                placeholder="e.g. 10, 15, 25, 50"
+                aria-invalid={Boolean(minTxValidationError)}
+                className="h-8 w-40 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 tabular-nums focus:border-[#0B1F3A] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="inline-flex h-8 items-center rounded-lg bg-[#0B1F3A] px-3.5 text-xs font-semibold text-white hover:bg-[#132B4C]"
+              >
+                Apply
+              </button>
+              <span className="text-[11px] text-slate-400">
+                Showing accounts with &gt; {formatCount(minTxCount)} settled transactions (1–1,000,000)
+              </span>
+            </div>
+            {minTxValidationError && (
+              <p role="alert" className="text-xs font-medium text-red-600">
+                {minTxValidationError}
+              </p>
+            )}
+          </form>
         )}
 
         {activeTab === 'customer-history' && (

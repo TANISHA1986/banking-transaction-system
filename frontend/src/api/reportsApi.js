@@ -19,6 +19,13 @@ export const reportsApi = {
     return data;
   },
 
+  async getFailedByCategory({ fromDate, toDate } = {}) {
+    const { data } = await apiClient.get('/api/reports/failed-by-category', {
+      params: cleanParams({ fromDate, toDate }),
+    });
+    return data;
+  },
+
   async getDailyVolume({ fromDate, toDate } = {}) {
     const { data } = await apiClient.get('/api/reports/daily-volume', {
       params: cleanParams({ fromDate, toDate }),

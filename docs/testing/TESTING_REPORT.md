@@ -6,13 +6,14 @@ BankCore enforces quality through isolated layered testing across Java backend (
 
 | Test Tier | Execution Environment | Execution Date / Evidence Source | Classes / Files | Passed | Failed / Errors | Skipped | Status |
 |---|---|---|---:|---:|---:|---:|---|
-| **Backend Unit, WebMVC & Security Slices** | In-Memory JVM (No DB required) | **`2026-12-03 13:48–13:49`** *(Fresh `mvnw.cmd test` run)* | `27` classes | `179` | `0` | `0` | **PASSED** |
+| **Full Backend Suite (Full `mvn test` run)** | JVM + `banking_test_db` (`@ActiveProfiles("test")`) | **`2026-12-03 14:48–14:54`** *(All 40 classes: Unit, WebMVC, Integration, Concurrency, Progressive 11 + 50k 4)* | `40` classes | `253` *(1)* | `0` | `0` | **PASSED** |
+| **Individual Duplicate Txn Integration Re-Run** | `TransactionControllerIntegrationTest#duplicateTransactionId_ShouldReturn409AndNotChangeBalanceTwice` | **`2026-12-03 15:08:20`** *(Surefire XML on disk)* | `1` method | `1` | `0` | `0` | **PASSED** |
+| **Backend Non-DB Unit, WebMVC & Security Slices** | In-Memory JVM (No DB required) | **`2026-12-03 14:48–14:54`** *(Part of full run above)* | `27` classes | `179` | `0` | `0` | **PASSED** |
+| **PostgreSQL Integration & Concurrency + Context + Repository** | `banking_test_db` | **`2026-12-03 14:48–14:54`** | `11` classes | `59` *(incl. all 8 in `TransactionControllerIntegrationTest`)* | `0` | `0` | **PASSED** |
+| **Progressive (`11`) + 50k (`4`) Performance Benchmarks** | `banking_test_db` (`StressBenchmark50kTest` + `TransactionBenchmarkTest`) | **`2026-12-03 14:48–14:54`** | `2` classes | `15` | `0` | `0` | **PASSED** |
 | **Frontend Vitest Suite** | Node + `jsdom` (Mocked API modules) | **`2026-12-03 13:51`** *(Fresh `npm.cmd run test` run)* | `10` files | `36` | `0` | `0` | **PASSED** |
-| **PostgreSQL Integration & Concurrency** | `@ActiveProfiles("test")` (`banking_test_db`) | **`2026-12-02 14:38`** *(Surefire XML reports on disk)* | `8` classes | `49` | `0` | `0` | **PASSED (`2026-12-02`); NOT RE-RUN `2026-12-03`** *(1)* |
-| **50k Benchmark (20 Workers)** | `@ActiveProfiles("test")` (`banking_test_db`) | **`2026-12-03 13:34–13:35`** *(Surefire XML on disk)* | `1` method (`StressBenchmark50kTest#benchmark50k_20Workers`) | `1` | `0` | `0` | **PASSED** |
-| **50k Benchmarks (`1w`, `5w`, `10w`) & `TransactionBenchmarkTest`** | `@ActiveProfiles("test")` (`banking_test_db`) | Current shell session (`TEST_DB_PASSWORD` unset) | — | — | — | — | **NOT RUN** *(1)* |
 
-*(1) Fresh re-execution of PostgreSQL-backed suites in this non-interactive shell session could not run because `TEST_DB_PASSWORD` is unset (`fe_sendauth: no password supplied`). Production database `banking_db` is never targeted.*
+*(1) Across the current `40` Surefire XML files on disk (`backend/target/surefire-reports`), total tests currently sum to `246` because the targeted `15:08:20` single-method re-run of `TransactionControllerIntegrationTest#duplicateTransactionId_ShouldReturn409AndNotChangeBalanceTwice` (`1` test) overwrote the `8`-test XML from the full `14:48–14:54` run (`246 - 1 + 8 = 253`).*
 
 ---
 

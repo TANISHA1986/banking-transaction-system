@@ -24,8 +24,17 @@ public record DashboardSummaryResponse(
         List<TypeDistributionItem> typeDistribution,
         List<TransactionDetailResponse> recentTransactions,
         List<FailedTransactionDetailResponse> recentFailures,
-        List<ReportDtos.TopAccountVolumeRow> topActiveAccounts
+        List<ReportDtos.TopAccountVolumeRow> topActiveAccounts,
+        List<FailedCategorySummaryItem> failedCategories,
+        long totalFailedCategoryCount
 ) {
+    public record FailedCategorySummaryItem(
+            String errorCategory,
+            long transactionCount,
+            BigDecimal attemptedAmount,
+            BigDecimal percentageOfFailures
+    ) {}
+
     public record DailyTrendPoint(
             LocalDate date,
             long totalCount,

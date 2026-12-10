@@ -32,6 +32,7 @@ export function CustomerDashboardPage() {
 
   const [profile, setProfile] = useState(null);
   const [accounts, setAccounts] = useState([]);
+  const [accountRequests, setAccountRequests] = useState([]);
   const [recentTransactions, setRecentTransactions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -42,9 +43,10 @@ export function CustomerDashboardPage() {
   const [detailError, setDetailError] = useState(null);
 
   const fetchPortalOverview = useCallback(async () => {
-    const [profileRes, accountsRes, txPage] = await Promise.all([
+    const [profileRes, accountsRes, requestsRes, txPage] = await Promise.all([
       customerPortalApi.getProfile(),
       customerPortalApi.getAccounts(),
+      customerPortalApi.getAccountRequests ? customerPortalApi.getAccountRequests() : Promise.resolve([]),
       customerPortalApi.getTransactions({
         page: 0,
         size: 6,
@@ -55,6 +57,7 @@ export function CustomerDashboardPage() {
     return {
       profile: profileRes,
       accounts: Array.isArray(accountsRes) ? accountsRes : [],
+      accountRequests: Array.isArray(requestsRes) ? requestsRes : [],
       transactions: txPage?.content || [],
       totalTransactions: txPage?.totalElements ?? 0,
     };
@@ -69,6 +72,7 @@ export function CustomerDashboardPage() {
         if (!active) return;
         setProfile(res.profile);
         setAccounts(res.accounts);
+        setAccountRequests(res.accountRequests);
         setRecentTransactions(res.transactions);
         setTotalTransactionCount(res.totalTransactions);
         setError(null);
@@ -92,6 +96,7 @@ export function CustomerDashboardPage() {
       const res = await fetchPortalOverview();
       setProfile(res.profile);
       setAccounts(res.accounts);
+      setAccountRequests(res.accountRequests);
       setRecentTransactions(res.transactions);
       setTotalTransactionCount(res.totalTransactions);
       addToast({
@@ -191,7 +196,7 @@ export function CustomerDashboardPage() {
               className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               <Plus className="h-3.5 w-3.5 text-[#A67F18]" />
-              Open Account
+              Request Account
             </Link>
             <Link
               to="/customer/payments"
@@ -341,14 +346,14 @@ export function CustomerDashboardPage() {
             {accounts.length === 0 ? (
               <EmptyState
                 icon={CreditCard}
-                title="No bank accounts opened yet"
-                description="Open your first Savings or Current account to start depositing and transferring funds."
+                title="No bank accounts activated yet"
+                description="Submit an account opening request and it will appear here once approved by an administrator."
                 action={
                   <Link
                     to="/customer/accounts"
                     className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B1F3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132B4C]"
                   >
-                    Open Your First Account
+                    Request Bank Account
                   </Link>
                 }
               />
@@ -380,6 +385,62 @@ export function CustomerDashboardPage() {
                         Statement →
                       </Link>
                     </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Account Opening Request Statuses */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">Account Opening Requests</h2>
+                <p className="text-xs text-slate-500">
+                  Real-time approval status (PENDING, APPROVED, or REJECTED) for your account requests
+                </p>
+              </div>
+              <Link
+                to="/customer/accounts"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B1F3A] hover:text-[#A67F18]"
+              >
+                Request New Account
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+
+            {accountRequests.length === 0 ? (
+              <EmptyState
+                icon={CreditCard}
+                title="No account opening requests yet"
+                description="Need a new Savings or Current account? Submit an approval request from My Accounts."
+              />
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {accountRequests.map((req) => (
+                  <div
+                    key={req.requestId || req.id}
+                    className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="font-mono text-xs font-bold text-[#0B1F3A]">{req.requestId}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {req.accountType} · Requested {formatDateTime(req.requestedAt)}
+                        </p>
+                      </div>
+                      <StatusBadge status={req.status} showDot />
+                    </div>
+                    {req.createdAccountNumber && (
+                      <p className="mt-2 font-mono text-xs font-semibold text-emerald-700">
+                        Approved Account: {req.createdAccountNumber}
+                      </p>
+                    )}
+                    {req.status === 'REJECTED' && req.rejectionReason && (
+                      <p className="mt-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-800">
+                        <strong>Rejection Reason:</strong> {req.rejectionReason}
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>

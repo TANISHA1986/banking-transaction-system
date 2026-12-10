@@ -5,6 +5,7 @@ import com.newgen.banking.config.SecurityHeadersFilter;
 import com.newgen.banking.config.SecurityProperties;
 import com.newgen.banking.config.WebConfig;
 import com.newgen.banking.controller.AccountController;
+import com.newgen.banking.controller.AdminAccountRequestController;
 import com.newgen.banking.controller.AdminUserController;
 import com.newgen.banking.controller.AuthController;
 import com.newgen.banking.controller.CustomerPortalController;
@@ -29,6 +30,7 @@ import com.newgen.banking.entity.TransactionStatus;
 import com.newgen.banking.entity.TransactionType;
 import com.newgen.banking.entity.UserRole;
 import com.newgen.banking.exception.GlobalExceptionHandler;
+import com.newgen.banking.service.AccountOpeningRequestService;
 import com.newgen.banking.service.AccountService;
 import com.newgen.banking.service.AdminUserService;
 import com.newgen.banking.service.AuthService;
@@ -66,6 +68,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @WebMvcTest({
         AuthController.class,
+        AdminAccountRequestController.class,
         AdminUserController.class,
         CustomerPortalController.class,
         AccountController.class,
@@ -119,6 +122,9 @@ class SecurityAuthorizationWebMvcTest {
 
     @MockitoBean
     private CustomerPortalService customerPortalService;
+
+    @MockitoBean
+    private AccountOpeningRequestService accountOpeningRequestService;
 
     @Test
     void login_ShouldReturnJwtAndRejectInvalidPassword() throws Exception {
@@ -206,7 +212,7 @@ class SecurityAuthorizationWebMvcTest {
         when(dashboardService.getSummary(null, null)).thenReturn(new DashboardSummaryResponse(
                 1, 1, 1, 0, 0, 1, 1, 0, 0,
                 BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.ZERO,
-                List.of(), List.of(), List.of(), List.of(), List.of()));
+                List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), 0L));
         when(transactionService.deposit(any())).thenReturn(new TransactionResponse(
                 1L, "TXN-OP-1", TransactionType.DEPOSIT, new BigDecimal("100.00"),
                 null, null, 1L, "NG1000000001", TransactionStatus.SUCCESS,
@@ -350,7 +356,8 @@ class SecurityAuthorizationWebMvcTest {
                                   "fullName": "Portal Customer",
                                   "email": "portal@example.com",
                                   "phone": "9876543210",
-                                  "password": "CustomerPass#2026"
+                                  "password": "CustomerPass#2026",
+                                  "confirmPassword": "CustomerPass#2026"
                                 }
                                 """))
                 .andExpect(status().isCreated())
@@ -394,6 +401,14 @@ class SecurityAuthorizationWebMvcTest {
                         .header("Authorization", "Bearer " + customerToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"batchId\":\"B1\",\"transactions\":[]}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/admin/account-requests/1/approve")
+                        .header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/admin/account-requests/1/reject")
+                        .header("Authorization", "Bearer " + customerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"rejectionReason\":\"Unauthorized attempt\"}"))
                 .andExpect(status().isForbidden());
     }
 

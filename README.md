@@ -59,6 +59,7 @@ PostgreSQL (customers, accounts, bank_transactions, transaction_audits, failed_t
   - [Concurrency Test Report](docs/testing/CONCURRENCY_TEST_REPORT.md)
 - **End-to-End Workflows:**
   - [Customer Registration Workflow](docs/workflows/CUSTOMER_REGISTRATION_WORKFLOW.md)
+  - [Account Opening Approval Workflow](docs/workflows/ACCOUNT_OPENING_APPROVAL_WORKFLOW.md)
   - [Authentication Workflow](docs/workflows/AUTHENTICATION_WORKFLOW.md)
   - [Deposit Workflow](docs/workflows/DEPOSIT_WORKFLOW.md)
   - [Withdrawal Workflow](docs/workflows/WITHDRAWAL_WORKFLOW.md)
@@ -98,6 +99,12 @@ $env:TEST_DB_PASSWORD = "your_postgres_password"
 | `BANKCORE_ADMIN_PASSWORD` | Initial admin bootstrap | — | Initial `ADMIN` password (minimum 8 chars; hashed with BCrypt) |
 | `BANKCORE_ADMIN_EMAIL` | No | `<username>@bankcore.local` | Email for bootstrapped `ADMIN` account |
 | `BANKCORE_ADMIN_FULL_NAME` | No | `BankCore Administrator` | Display name for bootstrapped `ADMIN` account |
+| `MAIL_HOST` | Optional (SMTP email) | — | SMTP server host (e.g. `smtp.gmail.com`) |
+| `MAIL_PORT` | No | `587` | SMTP port |
+| `MAIL_USERNAME` | Optional (SMTP email) | — | SMTP authentication username / sender login |
+| `MAIL_PASSWORD` | Optional (SMTP email) | — | SMTP authentication password / app password |
+| `BANKCORE_MAIL_ENABLED` | No | `true` | Enables/disables approval & rejection email dispatch |
+| `BANKCORE_MAIL_FROM` | No | `MAIL_USERNAME` | Override `From` address on decision emails |
 
 ---
 
@@ -121,9 +128,10 @@ psql -U postgres -d banking_db -f database/ddl/003_create_transactions.sql
 psql -U postgres -d banking_db -f database/ddl/004_performance_indexes.sql
 psql -U postgres -d banking_db -f database/ddl/005_create_users.sql
 psql -U postgres -d banking_db -f database/ddl/006_add_customer_portal_role.sql
+psql -U postgres -d banking_db -f database/ddl/007_create_account_opening_requests.sql
 ```
 
-> `spring.jpa.hibernate.ddl-auto` is `none` in `application.properties` and `validate` in `application-test.properties` (`banking_test_db` automatically initializes `001`–`006` via `spring.sql.init.schema-locations`).
+> `spring.jpa.hibernate.ddl-auto` is `none` in `application.properties` and `validate` in `application-test.properties` (`banking_test_db` automatically initializes `001`–`007` via `spring.sql.init.schema-locations`).
 
 ---
 
@@ -168,7 +176,8 @@ npm.cmd run dev
 ```
 
 The BankCore web interface listens on `http://localhost:5173` and includes:
-- **Admin Dashboard (`/admin`):** Centralized operations console covering Executive KPIs, Customer Administration, Account Administration, Transaction Monitoring, Failed Transactions, all 5 SQL Reports, and Worker Thread Pool / HikariCP System Telemetry.
+- **Admin Dashboard (`/admin`):** Centralized operations console covering Executive KPIs, Category-wise Failed Transaction Analytics (with click drill-down), **Account Opening Requests** approval/rejection workflow, Customer & Account Administration, Transaction Monitoring, 5 SQL Reports (including custom High-Activity Accounts threshold input), and Worker Thread Pool / HikariCP System Telemetry.
+- **Account Opening Approval Workflow:** Customer self-registration (`/customer/signup` with `confirmPassword`) and bank account opening are strictly separated: customers submit `PENDING` opening requests (`POST /api/customer/account-requests`), and only `ADMIN` users can approve (atomically creating an `ACTIVE` `NG...` account + sending SMTP email) or reject (`REJECTED` with reason + email) via `/api/admin/account-requests/**`.
 - **Open Account Workflow:** Supports **Option A** (search & select existing customer) and **Option B** (create a new customer inline via `POST /api/customers` and auto-select them to continue opening the account).
 - **Backend Authentication, RBAC & Ownership Protection:** Spring Security enforces stateless HS256 JWT authentication, BCrypt password hashing, server-side token revocation (`token_version` incremented on `POST /api/auth/logout`), and strict role authorization across `ADMIN`, `OPERATOR` (legacy operational role), and `CUSTOMER` (`bank_users.customer_id` FK):
   - **Admin (`ADMIN`):** Bootstrapped strictly from environment variables (`BANKCORE_ADMIN_USERNAME` / `BANKCORE_ADMIN_PASSWORD`) with no public admin signup; authorized across `/api/admin/**`, `/api/system/**`, `/api/dashboard/**`, `/api/reports/**`, `/api/customers/**`, `/api/accounts/**` (including status changes), and `/api/transactions/**`.

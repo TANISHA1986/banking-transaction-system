@@ -4,7 +4,7 @@
 
 [`TransactionConcurrencyTest.java`](../../backend/src/test/java/com/newgen/banking/service/TransactionConcurrencyTest.java) uses `CountDownLatch` start barriers (`runConcurrently(threadCount, ...)`) and checks every `Future.get()` so silent worker exceptions always surface as `AssertionError`. All tests target PostgreSQL (`banking_test_db`) directly with real row-level `SELECT ... FOR UPDATE` contention.
 
-> **Execution Evidence Status:** Verified in `TEST-com.newgen.banking.service.TransactionConcurrencyTest.xml` from **`2026-12-02 14:38:38`** (**`12` executions across `8` test methods, `0` failures, `0` errors, `0` skipped, total time `3.808 s`**). Not re-run on `2026-12-03` because `TEST_DB_PASSWORD` is unset in the shell.
+> **Execution Evidence Status:** Verified in `TEST-com.newgen.banking.service.TransactionConcurrencyTest.xml` from **`2026-12-03 14:54:59`** (**`12` executions across `8` test methods, `0` failures, `0` errors, `0` skipped, total time `0.818 s`**).
 
 ---
 

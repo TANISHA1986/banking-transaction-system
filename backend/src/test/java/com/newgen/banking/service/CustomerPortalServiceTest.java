@@ -101,20 +101,16 @@ class CustomerPortalServiceTest {
     }
 
     @Test
-    void openAndGetAccount_ShouldEnforceOwnershipAndRejectForeignAccounts() {
+    void openAndGetAccount_ShouldEnforceOwnershipAndRejectDirectSelfOpening() {
         Account ownAccount = buildAccount(101L, 10L);
         Account foreignAccount = buildAccount(202L, 99L);
 
         when(accountRepository.findWithCustomerById(101L)).thenReturn(Optional.of(ownAccount));
         when(accountRepository.findWithCustomerById(202L)).thenReturn(Optional.of(foreignAccount));
-        when(accountService.createAccount(any(AccountRequest.class)))
-                .thenReturn(new AccountResponse(101L, "NG1000000101", 10L, "Owner",
-                        AccountType.SAVINGS, BigDecimal.TEN, AccountStatus.ACTIVE,
-                        LocalDateTime.now(), LocalDateTime.now()));
 
-        AccountResponse opened = service.openOwnAccount(
-                10L, new CustomerOpenAccountRequest(AccountType.SAVINGS, BigDecimal.TEN));
-        assertEquals(10L, opened.customerId());
+        assertThrows(AccessDeniedException.class, () -> service.openOwnAccount(
+                10L, new CustomerOpenAccountRequest(AccountType.SAVINGS, BigDecimal.TEN)));
+        verifyNoInteractions(accountService);
 
         AccountResponse owned = service.getOwnAccount(10L, 101L);
         assertEquals(101L, owned.id());

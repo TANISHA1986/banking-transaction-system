@@ -357,7 +357,30 @@ For bean validation failures (`400 Bad Request`), the `validationErrors` map con
 - `PUT /api/customers/{id}` $\to$ `200 OK` (`CustomerResponse`), `409 Conflict` on duplicate email
 - `GET /api/customers/paged` (`?search=`) $\to$ `200 OK` (`PagedResponse<CustomerResponse>`)
 - `GET /api/accounts` (`?search=&status=&accountType=`) $\to$ `200 OK` (`PagedResponse<AccountResponse>`)
-- `GET /api/reports/top-accounts`, `/failed-by-reason`, `/daily-volume`, `/high-activity-accounts`, `/customer-history/{customerId}` $\to$ `200 OK`
+- `GET /api/reports/top-accounts`, `/failed-by-reason`, `/failed-by-category`, `/daily-volume`, `/high-activity-accounts`, `/customer-history/{customerId}` $\to$ `200 OK`
+  - `GET /api/reports/failed-by-category` (`?fromDate=&toDate=`) $\to$ Returns `{ totalFailedTransactions, categories: [{ errorCategory, transactionCount, attemptedAmount, percentageOfFailures }] }` grouped by normalized failure category (`INSUFFICIENT_BALANCE`, `ACCOUNT_NOT_FOUND`, `INACTIVE_ACCOUNT`, `INVALID_TRANSACTION`, `DUPLICATE_TRANSACTION`, `OTHER`).
+  - `GET /api/reports/high-activity-accounts?minTxCount=15` $\to$ Accepts positive integer threshold (`1` to `1,000,000`), validates cleanly (`400 Bad Request` on `<= 0` or invalid input), and executes parameterized SQL returning accounts exceeding `minTxCount` successful transactions.
 - `GET /api/system/metrics` $\to$ `200 OK` (`SystemMetricsResponse`: worker pool size/active/queued/remaining/completed/rejected & HikariCP metrics; no credentials exposed)
 
-> **Security & Evaluation Note:** CORS allows `http://localhost:5173` and `http://127.0.0.1:5173` on `/api/**`, and `SecurityHeadersFilter` attaches `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`. Authentication and role-based authorization are not implemented; the system is intended for controlled local evaluation, not public production deployment, while preserving database locking, idempotency, and balance validation.
+---
+
+## 9. Authentication, Customer Signup & Account Opening Approval APIs
+
+### 9.1 Authentication & Signup (`/api/auth`)
+- `POST /api/auth/login` $\to$ Authenticates `ADMIN`, `OPERATOR`, or `CUSTOMER` via BCrypt + issues HS256 JWT (`Authorization: Bearer <token>`).
+- `POST /api/auth/customer/signup` $\to$ Public `CUSTOMER` signup requiring `username`, `fullName`, `email`, optional `phone`, `password` (8–128 chars), and `confirmPassword` (validated to match `password`; rejects mismatch with `400 Bad Request` `"Passwords do not match."`; `confirmPassword` is never persisted or logged). Rejects duplicate customer email takeover with `409 Conflict`. Creates `customers` + `bank_users` (`CUSTOMER`) with **0 bank accounts**.
+- `GET /api/auth/me`, `GET /api/auth/validate`, `POST /api/auth/logout` $\to$ Session inspection and server-side `token_version` revocation.
+
+### 9.2 Customer Account Opening Requests (`/api/customer` — `CUSTOMER` Role Only)
+- `POST /api/customer/account-requests` $\to$ Submits a `PENDING` `SAVINGS` or `CURRENT` opening request (`accountType`, optional `initialBalance` $\ge 0$). Derives `customerId` strictly from JWT; prevents duplicate `PENDING` request for the same account type (`409 Conflict`). Creates **no** active bank account.
+- `GET /api/customer/account-requests` $\to$ Lists authenticated customer's own requests (`PENDING`, `APPROVED`, `REJECTED`, plus `rejectionReason` / `createdAccountNumber`).
+- `GET /api/customer/account-requests/{requestId}` $\to$ Ownership-enforced single request lookup (`403 Forbidden` on cross-customer IDOR access).
+- `POST /api/customer/accounts` $\to$ Returns `403 Forbidden` (customers must submit an account opening request for admin approval).
+
+### 9.3 Admin Account Opening Review (`/api/admin/account-requests` — `ADMIN` Role Only)
+- `GET /api/admin/account-requests?status=PENDING&page=0&size=20` $\to$ Paginated review queue filtered optionally by `PENDING`, `APPROVED`, or `REJECTED`.
+- `POST /api/admin/account-requests/{id}/approve` $\to$ Acquires pessimistic `FOR UPDATE` lock on request row, atomically creates `ACTIVE` `NG...` account via `AccountService`, sets `APPROVED` + `reviewedBy` + `reviewedAt`, commits, and sends Approval Email (`notificationStatus = SENT` or `FAILED`). Duplicate approval clicks return `409 Conflict`.
+- `POST /api/admin/account-requests/{id}/reject` (`{"rejectionReason": "..."}`) $\to$ Validates rejection reason (3–500 chars), sets `REJECTED` (creates no account), and sends Rejection Email.
+- `POST /api/admin/account-requests/{id}/retry-notification` $\to$ Safe manual SMTP email retry when `notificationStatus` is `FAILED`.
+
+> **Security & Transport Note:** Stateless Spring Security enforces JWT validation, BCrypt hashing, strict `ADMIN`/`OPERATOR`/`CUSTOMER` role separation, CORS restricted to `http://localhost:5173` and `http://127.0.0.1:5173`, and `SecurityHeadersFilter` (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`). SMTP credentials (`MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`) are externalized exclusively via environment variables.

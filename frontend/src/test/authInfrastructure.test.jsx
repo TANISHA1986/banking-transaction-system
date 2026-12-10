@@ -50,6 +50,7 @@ function AuthTestHarness() {
             email: 'alice@example.com',
             phone: '9876543210',
             password: 'CustSecret#2026',
+            confirmPassword: 'CustSecret#2026',
           })
         }
       >
@@ -156,6 +157,7 @@ describe('Phase 2A Auth Infrastructure, JWT Interceptors & Session Guards', () =
       email: 'alice@example.com',
       phone: '9876543210',
       password: 'CustSecret#2026',
+      confirmPassword: 'CustSecret#2026',
     });
 
     writeStoredSession({

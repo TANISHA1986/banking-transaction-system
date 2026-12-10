@@ -137,13 +137,15 @@ class DashboardAndReportIntegrationTest {
         // Inter-customer transfer (cust1 -> cust2)
         transactionService.transfer(new TransferRequest("INT-TRF-2", acc2.id(), acc3.id(), new BigDecimal("1000.00"), "Vendor payment"));
 
-        // Trigger real FAILED (insufficient balance) and REJECTED (frozen account) records
+        // Trigger two INSUFFICIENT_BALANCE failures and one INACTIVE_ACCOUNT failure for grouping verification
         assertThrows(InsufficientBalanceException.class, () ->
-                transactionService.withdraw(new WithdrawalRequest("INT-FAIL-1", acc3.id(), new BigDecimal("99000.00"), "Overdraw")));
+                transactionService.withdraw(new WithdrawalRequest("INT-FAIL-1", acc3.id(), new BigDecimal("99000.00"), "Overdraw 1")));
+        assertThrows(InsufficientBalanceException.class, () ->
+                transactionService.withdraw(new WithdrawalRequest("INT-FAIL-2", acc1.id(), new BigDecimal("99500.00"), "Overdraw 2")));
         assertThrows(InactiveAccountException.class, () ->
                 transactionService.deposit(new DepositRequest("INT-REJ-1", frozenAcc.id(), new BigDecimal("500.00"), "Frozen deposit")));
 
-        // Verify Dashboard summary via HTTP & Service
+        // Verify Dashboard summary via HTTP & Service including category-wise grouped failures
         LocalDate today = LocalDate.now();
         mockMvc.perform(get("/api/dashboard/summary")
                         .param("fromDate", today.toString())
@@ -153,18 +155,40 @@ class DashboardAndReportIntegrationTest {
                 .andExpect(jsonPath("$.totalAccounts").value(4))
                 .andExpect(jsonPath("$.activeAccounts").value(3))
                 .andExpect(jsonPath("$.frozenAccounts").value(1))
-                .andExpect(jsonPath("$.totalTransactions").value(6))
+                .andExpect(jsonPath("$.totalTransactions").value(7))
                 .andExpect(jsonPath("$.successfulTransactions").value(4))
-                .andExpect(jsonPath("$.failedTransactions").value(1))
+                .andExpect(jsonPath("$.failedTransactions").value(2))
                 .andExpect(jsonPath("$.rejectedTransactions").value(1))
+                .andExpect(jsonPath("$.totalFailedCategoryCount").value(3))
+                .andExpect(jsonPath("$.failedCategories[0].errorCategory").value("INSUFFICIENT_BALANCE"))
+                .andExpect(jsonPath("$.failedCategories[0].transactionCount").value(2))
+                .andExpect(jsonPath("$.failedCategories[1].errorCategory").value("INACTIVE_ACCOUNT"))
+                .andExpect(jsonPath("$.failedCategories[1].transactionCount").value(1))
                 .andExpect(jsonPath("$.totalDepositAmount").value(4000.00))
                 .andExpect(jsonPath("$.totalWithdrawalAmount").value(1500.00))
                 .andExpect(jsonPath("$.totalTransferAmount").value(3000.00));
+
+        // Verify /api/reports/failed-by-category endpoint and date-filter exclusion
+        mockMvc.perform(get("/api/reports/failed-by-category")
+                        .param("fromDate", today.toString())
+                        .param("toDate", today.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalFailedTransactions").value(3))
+                .andExpect(jsonPath("$.categories.length()").value(2));
+
+        mockMvc.perform(get("/api/reports/failed-by-category")
+                        .param("fromDate", today.plusDays(10).toString())
+                        .param("toDate", today.plusDays(11).toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalFailedTransactions").value(0))
+                .andExpect(jsonPath("$.categories.length()").value(0));
 
         // Future window returns zero transactions while retaining customer/account counts
         DashboardSummaryResponse futureSummary = dashboardService.getSummary(today.plusDays(5), today.plusDays(6));
         assertEquals(2L, futureSummary.totalCustomers());
         assertEquals(0L, futureSummary.totalTransactions());
+        assertEquals(0L, futureSummary.totalFailedCategoryCount());
+        assertTrue(futureSummary.failedCategories().isEmpty());
 
         // Report 1: Top accounts by volume
         List<TopAccountVolumeRow> topAccounts = reportService.getTopAccountsByVolume(5);
@@ -174,17 +198,25 @@ class DashboardAndReportIntegrationTest {
 
         // Report 2: Failed transactions grouped by reason
         List<FailedByReasonRow> failedRows = reportService.getFailedTransactionsByReason();
-        assertEquals(2, failedRows.size());
+        assertEquals(3, failedRows.size());
 
         // Report 3: Daily volume by type
         List<DailyVolumeRow> dailyRows = reportService.getDailyVolumeByType(today, today);
         assertEquals(3, dailyRows.size());
 
-        // Report 4: High activity accounts (> 2 successful transactions -> acc1 has 3)
+        // Report 4: High activity accounts (> 2 successful transactions -> acc1 has 3) + custom validation
         List<HighActivityAccountRow> highActivity = reportService.getAccountsWithMoreThanNTransactions(2);
         assertEquals(1, highActivity.size());
         assertEquals(acc1.accountNumber(), highActivity.get(0).accountNumber());
         assertEquals(3L, highActivity.get(0).transactionCount());
+
+        mockMvc.perform(get("/api/reports/high-activity-accounts").param("minTxCount", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1));
+        mockMvc.perform(get("/api/reports/high-activity-accounts").param("minTxCount", "0"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/api/reports/high-activity-accounts").param("minTxCount", "-3"))
+                .andExpect(status().isBadRequest());
 
         // Report 5: Customer history — intra-customer transfer INT-TRF-1 must appear ONCE (deduped via UNION)
         List<CustomerHistoryRow> cust1History = reportService.getCustomerTransactionHistory(cust1.id());

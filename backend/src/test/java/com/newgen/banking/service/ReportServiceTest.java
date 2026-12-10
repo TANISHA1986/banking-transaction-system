@@ -1,5 +1,7 @@
 package com.newgen.banking.service;
 
+import com.newgen.banking.dto.ReportDtos.FailedCategoryAnalyticsResponse;
+import com.newgen.banking.dto.ReportDtos.HighActivityAccountRow;
 import com.newgen.banking.dto.ReportDtos.TopAccountVolumeRow;
 import com.newgen.banking.exception.ResourceNotFoundException;
 import com.newgen.banking.repository.CustomerRepository;
@@ -67,9 +69,50 @@ class ReportServiceTest {
     }
 
     @Test
-    void getAccountsWithMoreThanNTransactions_ShouldRejectNegativeThreshold() {
+    void getAccountsWithMoreThanNTransactions_ShouldRejectInvalidThresholds() {
         assertThrows(IllegalArgumentException.class, () ->
                 reportService.getAccountsWithMoreThanNTransactions(-1));
+        assertThrows(IllegalArgumentException.class, () ->
+                reportService.getAccountsWithMoreThanNTransactions(0));
+        assertThrows(IllegalArgumentException.class, () ->
+                reportService.getAccountsWithMoreThanNTransactions(ReportService.MAX_HIGH_ACTIVITY_THRESHOLD + 1));
+    }
+
+    @Test
+    void getAccountsWithMoreThanNTransactions_ShouldBindCustomPositiveThreshold() {
+        Query nativeQuery = mock(Query.class);
+        when(entityManager.createNativeQuery(anyString())).thenReturn(nativeQuery);
+        when(nativeQuery.setParameter(eq("minTxCount"), eq(15))).thenReturn(nativeQuery);
+        Object[] row = new Object[]{
+                2L, "NG1000000002", "CURRENT", "Priya Patel", "priya@example.com",
+                new BigDecimal("45000.00"), 19L, new BigDecimal("95000.00")
+        };
+        when(nativeQuery.getResultList()).thenReturn(List.<Object[]>of(row));
+
+        List<HighActivityAccountRow> results = reportService.getAccountsWithMoreThanNTransactions(15);
+
+        assertEquals(1, results.size());
+        assertEquals(19L, results.get(0).transactionCount());
+    }
+
+    @Test
+    void getFailedTransactionsByCategory_ShouldGroupCategoriesAndHandleEmptyResults() {
+        Query nativeQuery = mock(Query.class);
+        when(entityManager.createNativeQuery(anyString())).thenReturn(nativeQuery);
+        when(nativeQuery.getResultList()).thenReturn(List.<Object[]>of(
+                new Object[]{"INSUFFICIENT_BALANCE", 3L, new BigDecimal("15000.00"), new BigDecimal("75.00")},
+                new Object[]{"INACTIVE_ACCOUNT", 1L, new BigDecimal("500.00"), new BigDecimal("25.00")}
+        ));
+
+        FailedCategoryAnalyticsResponse populated = reportService.getFailedTransactionsByCategory(null, null);
+        assertEquals(4L, populated.totalFailedTransactions());
+        assertEquals(2, populated.categories().size());
+        assertEquals("INSUFFICIENT_BALANCE", populated.categories().get(0).errorCategory());
+
+        when(nativeQuery.getResultList()).thenReturn(List.of());
+        FailedCategoryAnalyticsResponse empty = reportService.getFailedTransactionsByCategory(null, null);
+        assertEquals(0L, empty.totalFailedTransactions());
+        assertEquals(0, empty.categories().size());
     }
 
     @Test

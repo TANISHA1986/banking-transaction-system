@@ -75,6 +75,9 @@ public class AuthService {
 
     @Transactional(rollbackFor = Exception.class)
     public LoginResponse customerSignup(CustomerSignupRequest request) {
+        if (request.confirmPassword() == null || !request.password().equals(request.confirmPassword())) {
+            throw new IllegalArgumentException("Passwords do not match.");
+        }
         String normalizedUsername = request.username().trim().toLowerCase(Locale.ROOT);
         String normalizedFullName = request.fullName().trim();
         String normalizedEmail = request.email().trim().toLowerCase(Locale.ROOT);

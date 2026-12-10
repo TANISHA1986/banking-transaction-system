@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
   Activity,
   AlertTriangle,
   ArrowDownToLine,
@@ -10,6 +19,7 @@ import {
   Ban,
   BarChart3,
   CheckCircle2,
+  ClipboardCheck,
   CreditCard,
   Info,
   Layers,
@@ -20,10 +30,13 @@ import {
   Users,
 } from 'lucide-react';
 import { dashboardApi } from '../api/dashboardApi';
+import { transactionsApi } from '../api/transactionsApi';
 import { PageHeader } from '../components/ui/PageHeader';
 import { StatCard } from '../components/ui/StatCard';
 import { DateRangeFilter } from '../components/ui/DateRangeFilter';
 import { DataTable } from '../components/ui/DataTable';
+import { Modal } from '../components/ui/Modal';
+import { Pagination } from '../components/ui/Pagination';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -31,6 +44,7 @@ import { ErrorState } from '../components/ui/ErrorState';
 import { DailyTrendsChart } from '../components/dashboard/DailyTrendsChart';
 import { TypeDistributionChart } from '../components/dashboard/TypeDistributionChart';
 import { StatusBreakdownCard } from '../components/dashboard/StatusBreakdownCard';
+import { AdminAccountRequestsSection } from '../components/admin/AdminAccountRequestsSection';
 import { AdminCustomersSection } from '../components/admin/AdminCustomersSection';
 import { AdminAccountsSection } from '../components/admin/AdminAccountsSection';
 import { AdminTransactionsSection } from '../components/admin/AdminTransactionsSection';
@@ -42,6 +56,7 @@ import { formatCount, formatDateTime, formatINR } from '../utils/formatters';
 
 const ADMIN_TABS = [
   { id: 'overview', label: 'Analytics & Overview', icon: BarChart3 },
+  { id: 'account-requests', label: 'Account Opening Requests', icon: ClipboardCheck },
   { id: 'customers', label: 'Customer Administration', icon: Users },
   { id: 'accounts', label: 'Account Administration', icon: CreditCard },
   { id: 'transactions', label: 'Transaction Monitoring', icon: Layers },
@@ -61,6 +76,12 @@ export function AdminDashboardPage() {
 
   const [customerModalOpen, setCustomerModalOpen] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+
+  const [selectedFailureCategory, setSelectedFailureCategory] = useState(null);
+  const [categoryDrillPage, setCategoryDrillPage] = useState(0);
+  const [categoryDrillData, setCategoryDrillData] = useState(null);
+  const [categoryDrillLoading, setCategoryDrillLoading] = useState(false);
+  const [categoryDrillError, setCategoryDrillError] = useState(null);
 
   const loadSummary = useCallback(
     async ({ silent = false } = {}) => {
@@ -83,6 +104,92 @@ export function AdminDashboardPage() {
   useEffect(() => {
     loadSummary({ silent: false });
   }, [loadSummary]);
+
+  const loadCategoryFailures = useCallback(
+    async (category, nextPage = 0) => {
+      if (!category) return;
+      setCategoryDrillLoading(true);
+      setCategoryDrillError(null);
+      try {
+        const res = await transactionsApi.searchFailedTransactions({
+          page: nextPage,
+          size: 8,
+          sortDir: 'desc',
+          errorCategory: category,
+          fromDate,
+          toDate,
+        });
+        setCategoryDrillData(res);
+      } catch (err) {
+        setCategoryDrillError(err);
+      } finally {
+        setCategoryDrillLoading(false);
+      }
+    },
+    [fromDate, toDate]
+  );
+
+  const handleOpenFailureCategory = (category) => {
+    setSelectedFailureCategory(category);
+    setCategoryDrillPage(0);
+    setCategoryDrillData(null);
+    loadCategoryFailures(category, 0);
+  };
+
+  const handleDrillPageChange = (nextPage) => {
+    setCategoryDrillPage(nextPage);
+    loadCategoryFailures(selectedFailureCategory, nextPage);
+  };
+
+  const failedCategories = summary?.failedCategories || [];
+  const totalFailedAnalyticsCount =
+    summary?.totalFailedCategoryCount ??
+    failedCategories.reduce((sum, item) => sum + Number(item.transactionCount || 0), 0);
+
+  const failureCategoryCols = [
+    {
+      key: 'errorCategory',
+      header: 'Failure Category',
+      render: (r) => (
+        <span className="rounded bg-red-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-red-700">
+          {r.errorCategory}
+        </span>
+      ),
+    },
+    {
+      key: 'transactionCount',
+      header: 'Transaction Count',
+      align: 'right',
+      numeric: true,
+      render: (r) => (
+        <span className="font-semibold text-slate-900">{formatCount(r.transactionCount)}</span>
+      ),
+    },
+    {
+      key: 'percentageOfFailures',
+      header: 'Share',
+      align: 'right',
+      numeric: true,
+      render: (r) => `${r.percentageOfFailures ?? 0}%`,
+    },
+    {
+      key: 'action',
+      header: 'Inspect',
+      align: 'right',
+      render: (r) => (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleOpenFailureCategory(r.errorCategory);
+          }}
+          className="text-xs font-semibold text-[#0B1F3A] hover:text-[#A67F18] hover:underline"
+        >
+          View Transactions →
+        </button>
+      ),
+    },
+  ];
 
   const topAccountCols = [
     {
@@ -368,46 +475,85 @@ export function AdminDashboardPage() {
                 emptyState={<EmptyState title="No settled account volume" description="Top active accounts appear here once transactions settle." />}
               />
 
-              <div className="pt-2">
-                <div className="mb-2 flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-slate-900">
-                    Recent Failed &amp; Rejected Events
-                  </h3>
-                  <Link
-                    to="/failed-transactions"
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B1F3A] hover:text-[#A67F18]"
-                  >
-                    Investigate Failures
-                    <ArrowUpRight className="h-3.5 w-3.5" />
-                  </Link>
+              <div className="pt-2 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Category-wise Failed Transaction Analytics
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Grouped by failure reason · click any category to inspect matching transactions
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="rounded-full border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-800 tabular-nums">
+                      Total Failed Transactions: {formatCount(totalFailedAnalyticsCount)}
+                    </span>
+                    <Link
+                      to="/failed-transactions"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B1F3A] hover:text-[#A67F18]"
+                    >
+                      Investigate Failures
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                    </Link>
+                  </div>
                 </div>
-                {!summary.recentFailures || summary.recentFailures.length === 0 ? (
-                  <EmptyState icon={CheckCircle2} title="Zero recent failures" description="No recent failure entries found." />
+
+                {failedCategories.length === 0 ? (
+                  <EmptyState
+                    icon={CheckCircle2}
+                    title="Zero failed transactions recorded"
+                    description="No failed or rejected transactions matched the selected date filters."
+                  />
                 ) : (
-                  <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
-                    {summary.recentFailures.slice(0, 4).map((f) => (
-                      <div key={f.id} className="flex items-center justify-between px-4 py-2.5 text-xs">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono font-semibold text-slate-900">{f.transactionId}</span>
-                            <span className="rounded bg-red-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-red-700">
-                              {f.errorCategory}
-                            </span>
-                          </div>
-                          <p className="mt-0.5 truncate text-slate-500">{f.failureReason}</p>
-                        </div>
-                        <div className="shrink-0 text-right tabular-nums">
-                          <p className="font-semibold text-slate-900">{formatINR(f.amount)}</p>
-                          <p className="text-[11px] text-slate-400">{formatDateTime(f.failedAt)}</p>
-                        </div>
+                  <div className="space-y-3">
+                    <div className="rounded-xl border border-slate-200 bg-white p-4">
+                      <div className="h-44 w-full min-w-0">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart
+                            data={failedCategories.map((c) => ({
+                              category: c.errorCategory,
+                              count: Number(c.transactionCount || 0),
+                            }))}
+                          >
+                            <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                            <XAxis dataKey="category" tick={{ fontSize: 10, fill: '#475569' }} />
+                            <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#64748B' }} width={40} />
+                            <Tooltip formatter={(val) => [formatCount(val), 'Transactions']} />
+                            <Bar
+                              dataKey="count"
+                              name="Failed Count"
+                              fill="#B91C1C"
+                              radius={[4, 4, 0, 0]}
+                              onClick={(barData) => {
+                                if (barData?.category) {
+                                  handleOpenFailureCategory(barData.category);
+                                }
+                              }}
+                              className="cursor-pointer"
+                            />
+                          </BarChart>
+                        </ResponsiveContainer>
                       </div>
-                    ))}
+                    </div>
+
+                    <DataTable
+                      compact
+                      columns={failureCategoryCols}
+                      data={failedCategories}
+                      rowKey="errorCategory"
+                      onRowClick={(r) => handleOpenFailureCategory(r.errorCategory)}
+                    />
                   </div>
                 )}
               </div>
             </section>
           </div>
         </div>
+      )}
+
+      {activeTab === 'account-requests' && (
+        <AdminAccountRequestsSection onDataChanged={() => loadSummary({ silent: true })} />
       )}
 
       {activeTab === 'customers' && (
@@ -435,6 +581,91 @@ export function AdminDashboardPage() {
         onClose={() => setAccountModalOpen(false)}
         onCreated={() => loadSummary({ silent: true })}
       />
+
+      {/* Category Drill-Down Modal */}
+      <Modal
+        open={Boolean(selectedFailureCategory)}
+        onClose={() => setSelectedFailureCategory(null)}
+        title={`Failed Transactions: ${selectedFailureCategory || ''}`}
+        subtitle={
+          fromDate || toDate
+            ? `Filtered date range: ${fromDate || 'Start'} to ${toDate || 'Today'}`
+            : 'All matching PostgreSQL failure records in this category'
+        }
+        maxWidth="max-w-3xl"
+      >
+        {categoryDrillLoading && <LoadingSkeleton variant="table" count={4} />}
+        {!categoryDrillLoading && categoryDrillError && (
+          <ErrorState
+            title="Could not load category failed transactions"
+            error={categoryDrillError}
+            onRetry={() => loadCategoryFailures(selectedFailureCategory, categoryDrillPage)}
+          />
+        )}
+        {!categoryDrillLoading && !categoryDrillError && categoryDrillData && (
+          <div className="space-y-4">
+            <DataTable
+              compact
+              rowKey="id"
+              data={categoryDrillData.content || []}
+              columns={[
+                {
+                  key: 'transactionId',
+                  header: 'Transaction ID',
+                  render: (r) => (
+                    <span className="font-mono text-xs font-semibold text-[#0B1F3A]">
+                      {r.transactionId}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'transactionType',
+                  header: 'Type',
+                  render: (r) => <StatusBadge status={r.transactionType} />,
+                },
+                {
+                  key: 'failureReason',
+                  header: 'Failure Reason',
+                  render: (r) => (
+                    <span className="block max-w-xs truncate text-xs text-slate-700" title={r.failureReason}>
+                      {r.failureReason}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'amount',
+                  header: 'Attempted',
+                  align: 'right',
+                  numeric: true,
+                  render: (r) => formatINR(r.amount),
+                },
+                {
+                  key: 'failedAt',
+                  header: 'Failed At',
+                  numeric: true,
+                  render: (r) => <span className="text-xs text-slate-500">{formatDateTime(r.failedAt)}</span>,
+                },
+              ]}
+              emptyState={
+                <EmptyState
+                  title="No matching failed transactions"
+                  description="No individual failed records found for this category and date range."
+                />
+              }
+            />
+            {categoryDrillData.totalElements > 0 && (
+              <Pagination
+                page={categoryDrillData.page}
+                totalPages={categoryDrillData.totalPages}
+                totalElements={categoryDrillData.totalElements}
+                size={categoryDrillData.size}
+                onPageChange={handleDrillPageChange}
+                showPageSize={false}
+              />
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

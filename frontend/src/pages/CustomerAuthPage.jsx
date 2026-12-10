@@ -152,11 +152,13 @@ function CustomerSignupForm({ onSwitchToLogin }) {
   const { addToast } = useToast();
   const navigate = useNavigate();
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [submitError, setSubmitError] = useState(null);
 
   const {
     register,
     handleSubmit,
+    getValues,
     setError,
     formState: { errors, isSubmitting },
   } = useForm({
@@ -166,12 +168,20 @@ function CustomerSignupForm({ onSwitchToLogin }) {
       email: '',
       phone: '',
       password: '',
+      confirmPassword: '',
     },
   });
 
   const onSubmit = async (values) => {
     setSubmitError(null);
     clearSessionExpired();
+    if (values.password !== values.confirmPassword) {
+      setError('confirmPassword', {
+        type: 'validate',
+        message: 'Passwords do not match.',
+      });
+      return;
+    }
     try {
       const createdUser = await customerSignup({
         username: values.username.trim(),
@@ -179,6 +189,7 @@ function CustomerSignupForm({ onSwitchToLogin }) {
         email: values.email.trim(),
         phone: values.phone.trim(),
         password: values.password,
+        confirmPassword: values.confirmPassword,
       });
 
       addToast({
@@ -190,7 +201,7 @@ function CustomerSignupForm({ onSwitchToLogin }) {
     } catch (err) {
       if (err?.validationErrors && typeof err.validationErrors === 'object') {
         Object.entries(err.validationErrors).forEach(([field, msg]) => {
-          if (['username', 'fullName', 'email', 'phone', 'password'].includes(field)) {
+          if (['username', 'fullName', 'email', 'phone', 'password', 'confirmPassword'].includes(field)) {
             setError(field, { type: 'server', message: msg });
           }
         });
@@ -340,6 +351,37 @@ function CustomerSignupForm({ onSwitchToLogin }) {
           </div>
           {errors.password && (
             <p className="mt-1 text-xs text-red-600">{errors.password.message}</p>
+          )}
+        </div>
+
+        <div>
+          <label htmlFor="cust-signup-confirmPassword" className="block text-xs font-semibold text-slate-700">
+            Confirm Password
+          </label>
+          <div className="relative mt-1">
+            <input
+              id="cust-signup-confirmPassword"
+              type={showConfirmPassword ? 'text' : 'password'}
+              autoComplete="new-password"
+              placeholder="Re-enter your password"
+              aria-invalid={Boolean(errors.confirmPassword)}
+              {...register('confirmPassword', {
+                required: 'Confirm password is required',
+                validate: (val) => val === getValues('password') || 'Passwords do not match.',
+              })}
+              className="h-10 w-full rounded-lg border border-slate-200 bg-white pr-10 pl-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0B1F3A] focus:ring-2 focus:ring-[#0B1F3A]/10 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => setShowConfirmPassword((prev) => !prev)}
+              aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+              className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700"
+            >
+              {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+          </div>
+          {errors.confirmPassword && (
+            <p className="mt-1 text-xs text-red-600">{errors.confirmPassword.message}</p>
           )}
         </div>
 

@@ -97,9 +97,9 @@ public class CustomerPortalService {
     }
 
     public AccountResponse openOwnAccount(Long customerId, CustomerOpenAccountRequest request) {
-        Long ownedCustomerId = requireCustomerId(customerId);
-        return accountService.createAccount(
-                new AccountRequest(ownedCustomerId, request.accountType(), request.initialBalance()));
+        requireCustomerId(customerId);
+        throw new AccessDeniedException(
+                "Direct bank account creation is disabled for customer accounts. Please submit an account opening request for administrator approval.");
     }
 
     @Transactional(readOnly = true)

@@ -149,6 +149,7 @@ describe('Phase 2B Welcome Portal & Dedicated Admin/Customer Auth Pages', () => 
     fireEvent.change(screen.getByLabelText(/Email Address/i), { target: { value: 'bad-email' } });
     fireEvent.change(screen.getByLabelText(/Phone Number/i), { target: { value: '123' } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'short' } });
+    fireEvent.change(screen.getByLabelText('Confirm Password'), { target: { value: 'mismatch' } });
     fireEvent.click(screen.getByRole('button', { name: /Create Customer Account/i }));
 
     await waitFor(() => {
@@ -157,6 +158,7 @@ describe('Phase 2B Welcome Portal & Dedicated Admin/Customer Auth Pages', () => 
       expect(screen.getByText(/Enter a valid email address/i)).toBeInTheDocument();
       expect(screen.getByText(/Phone must contain 10 to 15 digits/i)).toBeInTheDocument();
       expect(screen.getByText(/Password must be at least 8 characters/i)).toBeInTheDocument();
+      expect(screen.getByText('Passwords do not match.')).toBeInTheDocument();
     });
     expect(signupSpy).not.toHaveBeenCalled();
 
@@ -176,6 +178,9 @@ describe('Phase 2B Welcome Portal & Dedicated Admin/Customer Auth Pages', () => 
     });
     fireEvent.change(screen.getByLabelText(/Phone Number/i), { target: { value: '9876543210' } });
     fireEvent.change(screen.getByLabelText('Password'), {
+      target: { value: 'AaravSecret#2026' },
+    });
+    fireEvent.change(screen.getByLabelText('Confirm Password'), {
       target: { value: 'AaravSecret#2026' },
     });
     fireEvent.click(screen.getByRole('button', { name: /Create Customer Account/i }));

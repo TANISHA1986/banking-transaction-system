@@ -2,7 +2,9 @@ package com.newgen.banking.controller;
 
 import com.newgen.banking.dto.ReportDtos.CustomerHistoryRow;
 import com.newgen.banking.dto.ReportDtos.DailyVolumeRow;
+import com.newgen.banking.dto.ReportDtos.FailedByCategoryRow;
 import com.newgen.banking.dto.ReportDtos.FailedByReasonRow;
+import com.newgen.banking.dto.ReportDtos.FailedCategoryAnalyticsResponse;
 import com.newgen.banking.dto.ReportDtos.HighActivityAccountRow;
 import com.newgen.banking.dto.ReportDtos.TopAccountVolumeRow;
 import com.newgen.banking.exception.GlobalExceptionHandler;
@@ -61,6 +63,24 @@ class ReportControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].errorCategory").value("INSUFFICIENT_BALANCE"))
                 .andExpect(jsonPath("$[0].failureCount").value(4));
+    }
+
+    @Test
+    void getFailedByCategory_ShouldReturnUniqueCategoriesAndTotalCount() throws Exception {
+        when(reportService.getFailedTransactionsByCategory(null, null)).thenReturn(
+                new FailedCategoryAnalyticsResponse(5L, List.of(
+                        new FailedByCategoryRow("INSUFFICIENT_BALANCE", 3L,
+                                new BigDecimal("15000.00"), new BigDecimal("60.00")),
+                        new FailedByCategoryRow("ACCOUNT_NOT_FOUND", 2L,
+                                new BigDecimal("4000.00"), new BigDecimal("40.00"))
+                ))
+        );
+
+        mockMvc.perform(get("/api/reports/failed-by-category"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalFailedTransactions").value(5))
+                .andExpect(jsonPath("$.categories[0].errorCategory").value("INSUFFICIENT_BALANCE"))
+                .andExpect(jsonPath("$.categories[0].transactionCount").value(3));
     }
 
     @Test

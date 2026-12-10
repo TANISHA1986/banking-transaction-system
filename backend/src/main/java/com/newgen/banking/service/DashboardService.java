@@ -2,8 +2,10 @@ package com.newgen.banking.service;
 
 import com.newgen.banking.dto.DashboardSummaryResponse;
 import com.newgen.banking.dto.DashboardSummaryResponse.DailyTrendPoint;
+import com.newgen.banking.dto.DashboardSummaryResponse.FailedCategorySummaryItem;
 import com.newgen.banking.dto.DashboardSummaryResponse.TypeDistributionItem;
 import com.newgen.banking.dto.FailedTransactionDetailResponse;
+import com.newgen.banking.dto.ReportDtos.FailedCategoryAnalyticsResponse;
 import com.newgen.banking.dto.ReportDtos.TopAccountVolumeRow;
 import com.newgen.banking.dto.TransactionDetailResponse;
 import jakarta.persistence.EntityManager;
@@ -83,6 +85,17 @@ public class DashboardService {
                 .searchFailedTransactions(0, 6, "desc", null, null, fromDate, toDate)
                 .content();
         List<TopAccountVolumeRow> topActiveAccounts = reportService.getTopAccountsByVolume(5);
+        FailedCategoryAnalyticsResponse failedByCategory = reportService.getFailedTransactionsByCategory(fromDate, toDate);
+        List<FailedCategorySummaryItem> failedCategories = failedByCategory == null
+                ? List.of()
+                : failedByCategory.categories().stream()
+                .map(c -> new FailedCategorySummaryItem(
+                        c.errorCategory(),
+                        c.transactionCount(),
+                        c.attemptedAmount(),
+                        c.percentageOfFailures()))
+                .toList();
+        long totalFailedCategoryCount = failedByCategory != null ? failedByCategory.totalFailedTransactions() : 0L;
 
         return new DashboardSummaryResponse(
                 totalCustomers,
@@ -101,7 +114,9 @@ public class DashboardService {
                 typeDistribution,
                 recentTransactions,
                 recentFailures,
-                topActiveAccounts
+                topActiveAccounts,
+                failedCategories,
+                totalFailedCategoryCount
         );
     }
 

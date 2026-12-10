@@ -2,6 +2,7 @@ package com.newgen.banking.controller;
 
 import com.newgen.banking.dto.DashboardSummaryResponse;
 import com.newgen.banking.dto.DashboardSummaryResponse.DailyTrendPoint;
+import com.newgen.banking.dto.DashboardSummaryResponse.FailedCategorySummaryItem;
 import com.newgen.banking.dto.DashboardSummaryResponse.TypeDistributionItem;
 import com.newgen.banking.exception.GlobalExceptionHandler;
 import com.newgen.banking.service.DashboardService;
@@ -43,7 +44,10 @@ class DashboardControllerTest {
                 List.of(new TypeDistributionItem("DEPOSIT", 10, new BigDecimal("120000.00"))),
                 List.of(),
                 List.of(),
-                List.of()
+                List.of(),
+                List.of(new FailedCategorySummaryItem("INSUFFICIENT_BALANCE", 3L,
+                        new BigDecimal("15000.00"), new BigDecimal("100.00"))),
+                3L
         );
         when(dashboardService.getSummary(null, null)).thenReturn(response);
 

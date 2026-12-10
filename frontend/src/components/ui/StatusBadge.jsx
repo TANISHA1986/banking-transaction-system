@@ -1,9 +1,12 @@
 const STATUS_STYLES = {
   SUCCESS: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  APPROVED: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  SENT: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   ACTIVE: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   UP: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   FAILED: 'bg-red-50 text-red-700 border-red-200',
   INACTIVE: 'bg-slate-100 text-slate-700 border-slate-300',
+  NOT_APPLICABLE: 'bg-slate-100 text-slate-600 border-slate-200',
   REJECTED: 'bg-amber-50 text-amber-800 border-amber-200',
   FROZEN: 'bg-sky-50 text-sky-800 border-sky-200',
   DEGRADED: 'bg-amber-50 text-amber-800 border-amber-200',
@@ -17,6 +20,8 @@ const STATUS_STYLES = {
 
 const DOT_STYLES = {
   SUCCESS: 'bg-emerald-500',
+  APPROVED: 'bg-emerald-500',
+  SENT: 'bg-emerald-500',
   ACTIVE: 'bg-emerald-500',
   UP: 'bg-emerald-500',
   FAILED: 'bg-red-500',

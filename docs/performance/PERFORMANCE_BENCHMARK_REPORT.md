@@ -34,32 +34,24 @@
 
 ---
 
-## 3. Current Execution Results (`2026-12-03`)
+## 3. Verified Execution Results (`2026-12-03 14:48–14:54`)
 
-Separate execution status against `banking_test_db` in the current evaluation environment:
+All four worker configurations executed cleanly in a single Maven run against `banking_test_db` (`StressBenchmark50kTest`: **4 tests, 0 failures, 0 errors, 0 skipped, total suite duration `367.035 s`**, recorded in [`TEST-com.newgen.banking.service.StressBenchmark50kTest.xml`](../../backend/target/surefire-reports/TEST-com.newgen.banking.service.StressBenchmark50kTest.xml)):
 
-| Configuration | Execution Status | Submitted | Accepted | Successful | Failed / Biz-Rejected | Pool Rejected | Execution Time | Completed TPS | Successful TPS | Hikari Peak (A/T/M/Wait) | Exceptions / Consistency |
-|:---:|:---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
-| **1 Worker** (`benchmark50k_1Worker`) | **NOT RUN** *(1)* | — | — | — | — | — | — | — | — | — | Cannot connect without `TEST_DB_PASSWORD` in shell |
-| **5 Workers** (`benchmark50k_5Workers`) | **NOT RUN** *(1)* | — | — | — | — | — | — | — | — | — | Cannot connect without `TEST_DB_PASSWORD` in shell |
-| **10 Workers** (`benchmark50k_10Workers`) | **NOT RUN** *(1)* | — | — | — | — | — | — | — | — | — | Cannot connect without `TEST_DB_PASSWORD` in shell |
-| **20 Workers** (`benchmark50k_20Workers`) | **PASSED** (`2026-12-03 13:35:41`) *(2)* | 50,000 | 50,000 | 45,000 | 5,000 | 0 | **79,960 ms (`79.96 s`)** | **625.31** | **562.78** | `24 / 29 / 30 / awaiting=14` (`endIdle=29`) | **0 unhandled errors**; monetary & row-count assertions passed |
+| Workers | Submitted | Accepted | Successful | Failed / Biz-Rejected | Pool Rejected | Execution Time | Completed TPS | Successful TPS | Hikari Peak (`A/T/M/Wait`) | Observation |
+|:---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+| **1** (`benchmark50k_1Worker`) | 50,000 | 50,000 | 45,000 | 5,000 | 0 | **150,112 ms (`150.11 s`)** | **333.08** | **299.78** | `2 / 11 / 30 / awaiting=0` (`endIdle=11`) | Worker-bound concurrency; HikariCP headroom sufficient |
+| **5** (`benchmark50k_5Workers`) | 50,000 | 50,000 | 45,000 | 5,000 | 0 | **69,932 ms (`69.93 s`)** | **714.98** | **643.48** | `9 / 15 / 30 / awaiting=0` (`endIdle=15`) | Worker-bound concurrency; HikariCP headroom sufficient |
+| **10** (`benchmark50k_10Workers`) | 50,000 | 50,000 | 45,000 | 5,000 | 0 | **66,878 ms (`66.88 s`)** | **747.63** | **672.87** | `18 / 20 / 30 / awaiting=0` (`endIdle=20`) | **Peak measured throughput**; row-lock serialization dominates over Hikari wait |
+| **20** (`benchmark50k_20Workers`) | 50,000 | 50,000 | 45,000 | 5,000 | 0 | **68,399 ms (`68.40 s`)** | **731.00** | **657.90** | `23 / 29 / 30 / awaiting=6` (`endIdle=29`) | Connection pool pressure (`peakAwaiting=6`) + row lock contention |
 
-*(1) Separate runs of `1`, `5`, and `10` worker configurations could not be re-executed in this session because `TEST_DB_PASSWORD` is unset in the non-interactive shell (`fe_sendauth: no password supplied`). Running them individually earlier (`13:24`–`13:34`) overwrote `TEST-com.newgen.banking.service.StressBenchmark50kTest.xml` when `benchmark50k_20Workers` ran last at `13:34:21–13:35:44`.*  
-*(2) Verified directly in [`backend/target/surefire-reports/TEST-com.newgen.banking.service.StressBenchmark50kTest.xml`](../../backend/target/surefire-reports/TEST-com.newgen.banking.service.StressBenchmark50kTest.xml): HikariCP observation logged verbatim as `Connection pool pressure observed (peakAwaiting=14, peakActive=24/30)`.*
+All four runs passed strict post-benchmark assertions: `0` pool rejections, exact final balances across all 10 `ACTIVE` + 2 restricted accounts, exact monetary conservation, and `50,000` `bank_transactions` / `50,000` `transaction_audits` / `5,000` `failed_transactions` rows.
 
 ---
 
-## 4. Historical Phase 3 Comparative Baseline (Pre-Existing Documentation Record)
+## 4. Historical Phase 3 Reference Baseline (Pre-Existing Documentation Record)
 
-Prior comparative execution across all four configurations in one consolidated `StressBenchmark50kTest` run was previously documented in [`README.md`](../../README.md) and [`docs/testing-strategy.md`](../testing-strategy.md):
-
-| Workers | Submitted | Successful | Expected Business Failures | Pool Rejections | Measured Completed TPS *(Phase 3)* | Elapsed Time / Hikari Details |
-|:---:|---:|---:|---:|---:|---:|---|
-| **1** | 50,000 | 45,000 | 5,000 | 0 | **369.61 TPS** | Not preserved individually in Phase 3 docs |
-| **5** | 50,000 | 45,000 | 5,000 | 0 | **752.66 TPS** | Not preserved individually in Phase 3 docs |
-| **10** | 50,000 | 45,000 | 5,000 | 0 | **819.09 TPS** | Not preserved individually in Phase 3 docs |
-| **20** | 50,000 | 45,000 | 5,000 | 0 | **800.82 TPS** | Not preserved individually in Phase 3 docs |
+An earlier Phase 3 consolidated run recorded in [`README.md`](../../README.md) measured completed throughput of `369.61 TPS` (`1` worker), `752.66 TPS` (`5` workers), `819.09 TPS` (`10` workers), and `800.82 TPS` (`20` workers) on the identical 50,000-transaction workload, showing the same scaling knee at `10` workers.
 
 ---
 

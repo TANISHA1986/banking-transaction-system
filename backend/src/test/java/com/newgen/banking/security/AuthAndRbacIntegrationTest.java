@@ -2,6 +2,7 @@ package com.newgen.banking.security;
 
 import com.newgen.banking.entity.BankUser;
 import com.newgen.banking.entity.UserRole;
+import com.newgen.banking.repository.AccountOpeningRequestRepository;
 import com.newgen.banking.repository.AccountRepository;
 import com.newgen.banking.repository.BankTransactionRepository;
 import com.newgen.banking.repository.BankUserRepository;
@@ -53,6 +54,7 @@ class AuthAndRbacIntegrationTest {
     @Autowired private FailedTransactionRepository failedTransactionRepository;
     @Autowired private BankTransactionRepository bankTransactionRepository;
     @Autowired private AccountRepository accountRepository;
+    @Autowired private AccountOpeningRequestRepository accountOpeningRequestRepository;
     @Autowired private CustomerRepository customerRepository;
     @Autowired private TransactionTemplate transactionTemplate;
 
@@ -72,10 +74,11 @@ class AuthAndRbacIntegrationTest {
         verifyBankingTestDatabase();
         transactionTemplate.executeWithoutResult(status -> {
             // Child-to-parent FK deletion order:
-            // transaction_audits / failed_transactions -> bank_transactions -> accounts -> bank_users -> customers
+            // transaction_audits / failed_transactions -> bank_transactions -> account_opening_requests -> accounts -> bank_users -> customers
             transactionAuditRepository.deleteAllInBatch();
             failedTransactionRepository.deleteAllInBatch();
             bankTransactionRepository.deleteAllInBatch();
+            accountOpeningRequestRepository.deleteAllInBatch();
             accountRepository.deleteAllInBatch();
             bankUserRepository.deleteAllInBatch();
             customerRepository.deleteAllInBatch();
@@ -233,7 +236,41 @@ class AuthAndRbacIntegrationTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(header().string("Access-Control-Allow-Origin", "http://localhost:5173"));
 
-        // 2. Customer A signs up publicly
+        // 2. Seed an ADMIN so admin approval can authorize customer account requests
+        BankUser admin = new BankUser();
+        admin.setUsername("isolation.admin");
+        admin.setFullName("Isolation Admin");
+        admin.setEmail("isolation.admin@bankcore.local");
+        admin.setPasswordHash(passwordEncoder.encode("AdminSecret#2026"));
+        admin.setRole(UserRole.ADMIN);
+        admin.setEnabled(true);
+        admin.setTokenVersion(1L);
+        bankUserRepository.saveAndFlush(admin);
+
+        MvcResult adminLogin = mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"isolation.admin\",\"password\":\"AdminSecret#2026\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String adminToken = objectMapper.readTree(adminLogin.getResponse().getContentAsString()).get("token").asText();
+
+        // Mismatched confirmPassword is rejected with 400
+        mockMvc.perform(post("/api/auth/customer/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "username": "mismatch.cust",
+                                  "fullName": "Mismatch Customer",
+                                  "email": "mismatch@example.com",
+                                  "phone": "9876543210",
+                                  "password": "AliceSecret#2026",
+                                  "confirmPassword": "DifferentSecret#2026"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Passwords do not match."));
+
+        // Customer A signs up publicly with matching confirmPassword
         MvcResult custASignup = mockMvc.perform(post("/api/auth/customer/signup")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -242,7 +279,8 @@ class AuthAndRbacIntegrationTest {
                                   "fullName": "Alice Customer",
                                   "email": "alice.customer@example.com",
                                   "phone": "9876543211",
-                                  "password": "AliceSecret#2026"
+                                  "password": "AliceSecret#2026",
+                                  "confirmPassword": "AliceSecret#2026"
                                 }
                                 """))
                 .andExpect(status().isCreated())
@@ -262,21 +300,37 @@ class AuthAndRbacIntegrationTest {
                                   "fullName": "Attacker",
                                   "email": "alice.customer@example.com",
                                   "phone": "9999999999",
-                                  "password": "EvilSecret#2026"
+                                  "password": "EvilSecret#2026",
+                                  "confirmPassword": "EvilSecret#2026"
                                 }
                                 """))
                 .andExpect(status().isConflict());
 
-        // 4. Alice opens Account A and deposits 2000.00
-        MvcResult aliceAcctRes = mockMvc.perform(post("/api/customer/accounts")
+        // 4. Direct self-creation POST /api/customer/accounts is blocked; Alice submits account opening request (PENDING)
+        mockMvc.perform(post("/api/customer/accounts")
+                        .header("Authorization", "Bearer " + aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accountType\":\"SAVINGS\",\"initialBalance\":2000.00}"))
+                .andExpect(status().isForbidden());
+
+        MvcResult aliceReqRes = mockMvc.perform(post("/api/customer/account-requests")
                         .header("Authorization", "Bearer " + aliceToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"accountType\":\"SAVINGS\",\"initialBalance\":2000.00}"))
                 .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("PENDING"))
                 .andReturn();
-        long aliceAccountId = objectMapper.readTree(aliceAcctRes.getResponse().getContentAsString()).get("id").asLong();
+        long aliceReqId = objectMapper.readTree(aliceReqRes.getResponse().getContentAsString()).get("id").asLong();
 
-        // 5. Customer B signs up and opens Account B
+        MvcResult aliceApprovedRes = mockMvc.perform(post("/api/admin/account-requests/" + aliceReqId + "/approve")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APPROVED"))
+                .andReturn();
+        long aliceAccountId = objectMapper.readTree(aliceApprovedRes.getResponse().getContentAsString())
+                .get("createdAccountId").asLong();
+
+        // 5. Customer B signs up, submits account request, and Admin approves
         MvcResult custBSignup = mockMvc.perform(post("/api/auth/customer/signup")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -285,20 +339,28 @@ class AuthAndRbacIntegrationTest {
                                   "fullName": "Bob Customer",
                                   "email": "bob.customer@example.com",
                                   "phone": "9876543212",
-                                  "password": "BobSecret#2026"
+                                  "password": "BobSecret#2026",
+                                  "confirmPassword": "BobSecret#2026"
                                 }
                                 """))
                 .andExpect(status().isCreated())
                 .andReturn();
         String bobToken = objectMapper.readTree(custBSignup.getResponse().getContentAsString()).get("token").asText();
 
-        MvcResult bobAcctRes = mockMvc.perform(post("/api/customer/accounts")
+        MvcResult bobReqRes = mockMvc.perform(post("/api/customer/account-requests")
                         .header("Authorization", "Bearer " + bobToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"accountType\":\"CURRENT\",\"initialBalance\":500.00}"))
                 .andExpect(status().isCreated())
                 .andReturn();
-        long bobAccountId = objectMapper.readTree(bobAcctRes.getResponse().getContentAsString()).get("id").asLong();
+        long bobReqId = objectMapper.readTree(bobReqRes.getResponse().getContentAsString()).get("id").asLong();
+
+        MvcResult bobApprovedRes = mockMvc.perform(post("/api/admin/account-requests/" + bobReqId + "/approve")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        long bobAccountId = objectMapper.readTree(bobApprovedRes.getResponse().getContentAsString())
+                .get("createdAccountId").asLong();
 
         // 6. Cross-customer IDOR & Admin route attempts by Bob are strictly rejected with 403 + CORS header
         mockMvc.perform(get("/api/customer/accounts/" + aliceAccountId)

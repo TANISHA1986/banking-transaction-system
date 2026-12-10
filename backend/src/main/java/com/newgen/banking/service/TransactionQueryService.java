@@ -44,6 +44,13 @@ import java.util.Set;
 public class TransactionQueryService {
 
     private static final int MAX_PAGE_SIZE = 100;
+    private static final List<String> STANDARD_FAILURE_CATEGORIES = List.of(
+            "INSUFFICIENT_BALANCE",
+            "ACCOUNT_NOT_FOUND",
+            "INACTIVE_ACCOUNT",
+            "INVALID_TRANSACTION",
+            "DUPLICATE_TRANSACTION"
+    );
     private static final Set<String> ALLOWED_SORT_FIELDS =
             Set.of("id", "amount", "status", "transactionType", "createdAt");
 
@@ -182,9 +189,17 @@ public class TransactionQueryService {
             var btJoin = root.join("bankTransaction", JoinType.INNER);
 
             if (errorCategory != null && !errorCategory.isBlank()) {
-                predicates.add(cb.equal(
-                        cb.upper(root.get("errorCategory")),
-                        errorCategory.trim().toUpperCase(Locale.ROOT)));
+                String normalizedCategory = errorCategory.trim().toUpperCase(Locale.ROOT);
+                if ("OTHER".equals(normalizedCategory)) {
+                    predicates.add(cb.or(
+                            cb.isNull(root.get("errorCategory")),
+                            cb.not(cb.upper(cb.trim(root.get("errorCategory"))).in(STANDARD_FAILURE_CATEGORIES))
+                    ));
+                } else {
+                    predicates.add(cb.equal(
+                            cb.upper(cb.trim(root.get("errorCategory"))),
+                            normalizedCategory));
+                }
             }
             if (search != null && !search.isBlank()) {
                 String pattern = "%" + search.trim().toLowerCase(Locale.ROOT) + "%";

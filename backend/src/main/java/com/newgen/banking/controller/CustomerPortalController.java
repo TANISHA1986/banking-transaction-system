@@ -1,5 +1,6 @@
 package com.newgen.banking.controller;
 
+import com.newgen.banking.dto.AccountOpeningRequestResponse;
 import com.newgen.banking.dto.AccountResponse;
 import com.newgen.banking.dto.CustomerOpenAccountRequest;
 import com.newgen.banking.dto.CustomerRequest;
@@ -13,6 +14,7 @@ import com.newgen.banking.dto.WithdrawalRequest;
 import com.newgen.banking.entity.TransactionStatus;
 import com.newgen.banking.entity.TransactionType;
 import com.newgen.banking.security.BankUserDetails;
+import com.newgen.banking.service.AccountOpeningRequestService;
 import com.newgen.banking.service.CustomerPortalService;
 import jakarta.validation.Valid;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -43,9 +45,13 @@ import java.util.List;
 public class CustomerPortalController {
 
     private final CustomerPortalService customerPortalService;
+    private final AccountOpeningRequestService accountOpeningRequestService;
 
-    public CustomerPortalController(CustomerPortalService customerPortalService) {
+    public CustomerPortalController(
+            CustomerPortalService customerPortalService,
+            AccountOpeningRequestService accountOpeningRequestService) {
         this.customerPortalService = customerPortalService;
+        this.accountOpeningRequestService = accountOpeningRequestService;
     }
 
     @GetMapping("/profile")
@@ -84,6 +90,32 @@ public class CustomerPortalController {
         BankUserDetails principal = requireCustomerPrincipal(authentication);
         AccountResponse created = customerPortalService.openOwnAccount(principal.getCustomerId(), request);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
+    }
+
+    @PostMapping("/account-requests")
+    public ResponseEntity<AccountOpeningRequestResponse> submitAccountOpeningRequest(
+            Authentication authentication,
+            @Valid @RequestBody CustomerOpenAccountRequest request) {
+        BankUserDetails principal = requireCustomerPrincipal(authentication);
+        AccountOpeningRequestResponse created =
+                accountOpeningRequestService.submitRequest(principal.getCustomerId(), request);
+        return ResponseEntity.status(HttpStatus.CREATED).body(created);
+    }
+
+    @GetMapping("/account-requests")
+    public ResponseEntity<List<AccountOpeningRequestResponse>> getOwnAccountOpeningRequests(
+            Authentication authentication) {
+        BankUserDetails principal = requireCustomerPrincipal(authentication);
+        return ResponseEntity.ok(accountOpeningRequestService.getOwnRequests(principal.getCustomerId()));
+    }
+
+    @GetMapping("/account-requests/{requestId}")
+    public ResponseEntity<AccountOpeningRequestResponse> getOwnAccountOpeningRequest(
+            Authentication authentication,
+            @PathVariable String requestId) {
+        BankUserDetails principal = requireCustomerPrincipal(authentication);
+        return ResponseEntity.ok(
+                accountOpeningRequestService.getOwnRequest(principal.getCustomerId(), requestId));
     }
 
     @GetMapping("/transactions")

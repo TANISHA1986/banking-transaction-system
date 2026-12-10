@@ -2,7 +2,9 @@ package com.newgen.banking.service;
 
 import com.newgen.banking.dto.ReportDtos.CustomerHistoryRow;
 import com.newgen.banking.dto.ReportDtos.DailyVolumeRow;
+import com.newgen.banking.dto.ReportDtos.FailedByCategoryRow;
 import com.newgen.banking.dto.ReportDtos.FailedByReasonRow;
+import com.newgen.banking.dto.ReportDtos.FailedCategoryAnalyticsResponse;
 import com.newgen.banking.dto.ReportDtos.HighActivityAccountRow;
 import com.newgen.banking.dto.ReportDtos.TopAccountVolumeRow;
 import com.newgen.banking.exception.ResourceNotFoundException;
@@ -27,6 +29,8 @@ import java.util.List;
  */
 @Service
 public class ReportService {
+
+    public static final int MAX_HIGH_ACTIVITY_THRESHOLD = 1_000_000;
 
     private final EntityManager entityManager;
     private final CustomerRepository customerRepository;
@@ -121,6 +125,74 @@ public class ReportService {
     }
 
     @Transactional(readOnly = true)
+    public FailedCategoryAnalyticsResponse getFailedTransactionsByCategory(LocalDate fromDate, LocalDate toDate) {
+        if (fromDate != null && toDate != null && fromDate.isAfter(toDate)) {
+            throw new IllegalArgumentException("'from' date must not be after 'to' date");
+        }
+        StringBuilder sql = new StringBuilder("""
+                SELECT
+                    normalized.failure_category,
+                    COUNT(*)                                                        AS transaction_count,
+                    COALESCE(SUM(normalized.attempted_amount), 0.00)                AS attempted_amount,
+                    ROUND(
+                        COUNT(*) * 100.0 / NULLIF(SUM(COUNT(*)) OVER (), 0),
+                        2
+                    )                                                               AS percentage_of_failures
+                FROM (
+                    SELECT
+                        CASE
+                            WHEN UPPER(TRIM(COALESCE(ft.error_category, ''))) IN (
+                                'INSUFFICIENT_BALANCE',
+                                'ACCOUNT_NOT_FOUND',
+                                'INACTIVE_ACCOUNT',
+                                'INVALID_TRANSACTION',
+                                'DUPLICATE_TRANSACTION'
+                            ) THEN UPPER(TRIM(ft.error_category))
+                            ELSE 'OTHER'
+                        END AS failure_category,
+                        bt.amount AS attempted_amount
+                    FROM failed_transactions ft
+                    INNER JOIN bank_transactions bt
+                        ON bt.id = ft.bank_transaction_id
+                    WHERE bt.status IN ('FAILED', 'REJECTED')
+                """);
+        if (fromDate != null) {
+            sql.append(" AND ft.failed_at >= :fromTs ");
+        }
+        if (toDate != null) {
+            sql.append(" AND ft.failed_at < :toExclusiveTs ");
+        }
+        sql.append("""
+                ) normalized
+                GROUP BY normalized.failure_category
+                ORDER BY transaction_count DESC, normalized.failure_category ASC
+                """);
+
+        Query query = entityManager.createNativeQuery(sql.toString());
+        if (fromDate != null) {
+            query.setParameter("fromTs", Timestamp.valueOf(fromDate.atStartOfDay()));
+        }
+        if (toDate != null) {
+            query.setParameter("toExclusiveTs", Timestamp.valueOf(toDate.plusDays(1).atStartOfDay()));
+        }
+
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = query.getResultList();
+        List<FailedByCategoryRow> categories = rows.stream()
+                .map(r -> new FailedByCategoryRow(
+                        asString(r[0]),
+                        toLongPrimitive(r[1]),
+                        toBigDecimal(r[2]),
+                        toBigDecimal(r[3])
+                ))
+                .toList();
+        long totalFailed = categories.stream()
+                .mapToLong(FailedByCategoryRow::transactionCount)
+                .sum();
+        return new FailedCategoryAnalyticsResponse(totalFailed, categories);
+    }
+
+    @Transactional(readOnly = true)
     public List<DailyVolumeRow> getDailyVolumeByType(LocalDate fromDate, LocalDate toDate) {
         if (fromDate != null && toDate != null && fromDate.isAfter(toDate)) {
             throw new IllegalArgumentException("'from' date must not be after 'to' date");
@@ -174,8 +246,9 @@ public class ReportService {
 
     @Transactional(readOnly = true)
     public List<HighActivityAccountRow> getAccountsWithMoreThanNTransactions(int minTxCount) {
-        if (minTxCount < 0) {
-            throw new IllegalArgumentException("Minimum transaction threshold must be 0 or greater");
+        if (minTxCount < 1 || minTxCount > MAX_HIGH_ACTIVITY_THRESHOLD) {
+            throw new IllegalArgumentException(
+                    "Minimum successful transactions must be a positive integer between 1 and " + MAX_HIGH_ACTIVITY_THRESHOLD);
         }
         String sql = """
                 SELECT

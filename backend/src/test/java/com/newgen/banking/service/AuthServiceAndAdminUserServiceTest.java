@@ -174,11 +174,17 @@ class AuthServiceAndAdminUserServiceTest {
         when(jwtService.extractExpiration("customer.jwt.token")).thenReturn(Instant.now().plusSeconds(3600));
 
         LoginResponse signup = authService.customerSignup(new CustomerSignupRequest(
-                "Ananya.Rao", "Ananya Rao", "Ananya@Example.com", "9876543210", "CustSecret#2026"));
+                "Ananya.Rao", "Ananya Rao", "Ananya@Example.com", "9876543210",
+                "CustSecret#2026", "CustSecret#2026"));
 
         assertEquals(UserRole.CUSTOMER, signup.user().role());
         assertEquals(44L, signup.user().customerId());
         assertEquals("customer.jwt.token", signup.token());
+
+        // Mismatched confirm password must be rejected before touching database
+        assertThrows(IllegalArgumentException.class, () -> authService.customerSignup(
+                new CustomerSignupRequest("mismatch", "Mismatch User", "mismatch@example.com", "9999999998",
+                        "Secret#2026", "Different#2026")));
 
         // Existing customer email in `customers` must be blocked from public signup takeover
         when(bankUserRepository.existsByUsernameIgnoreCase("attacker")).thenReturn(false);
@@ -186,7 +192,8 @@ class AuthServiceAndAdminUserServiceTest {
         when(customerRepository.existsByEmailIgnoreCase("seeded@example.com")).thenReturn(true);
 
         assertThrows(DuplicateResourceException.class, () -> authService.customerSignup(
-                new CustomerSignupRequest("attacker", "Attacker", "seeded@example.com", "9999999999", "Secret#2026")));
+                new CustomerSignupRequest("attacker", "Attacker", "seeded@example.com", "9999999999",
+                        "Secret#2026", "Secret#2026")));
     }
 
     private BankUser buildUser(Long id, String username, UserRole role, long tokenVersion) {

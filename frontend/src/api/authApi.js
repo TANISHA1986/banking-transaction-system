@@ -10,12 +10,13 @@ export const authApi = {
     return data;
   },
 
-  async customerSignup({ username, fullName, email, phone, password }) {
+  async customerSignup({ username, fullName, email, phone, password, confirmPassword }) {
     const payload = {
       username,
       fullName,
       email,
       password,
+      ...(confirmPassword !== undefined ? { confirmPassword } : {}),
       ...(phone && String(phone).trim() ? { phone: String(phone).trim() } : {}),
     };
     const { data } = await apiClient.post('/api/auth/customer/signup', payload, {

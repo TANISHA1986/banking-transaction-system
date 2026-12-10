@@ -3,6 +3,7 @@ package com.newgen.banking.dto;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * Strongly typed DTO projections corresponding to the five assignment SQL reports.
@@ -32,6 +33,18 @@ public final class ReportDtos {
             BigDecimal percentageOfFailures,
             LocalDateTime firstOccurredAt,
             LocalDateTime lastOccurredAt
+    ) {}
+
+    public record FailedByCategoryRow(
+            String errorCategory,
+            long transactionCount,
+            BigDecimal attemptedAmount,
+            BigDecimal percentageOfFailures
+    ) {}
+
+    public record FailedCategoryAnalyticsResponse(
+            long totalFailedTransactions,
+            List<FailedByCategoryRow> categories
     ) {}
 
     public record DailyVolumeRow(

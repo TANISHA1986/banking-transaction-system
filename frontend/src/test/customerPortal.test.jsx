@@ -87,6 +87,17 @@ describe('Phase 2D Customer Dashboard & Self-Service Portal Pages', () => {
       createdAt: '2026-12-01T09:00:00',
     });
     vi.spyOn(customerPortalApi, 'getAccounts').mockResolvedValue(SAMPLE_ACCOUNTS);
+    vi.spyOn(customerPortalApi, 'getAccountRequests').mockResolvedValue([
+      {
+        id: 1,
+        requestId: 'REQ-PEND-001',
+        customerId: 77,
+        accountType: 'SAVINGS',
+        initialBalance: 1000,
+        status: 'PENDING',
+        requestedAt: '2026-12-10T10:00:00',
+      },
+    ]);
     vi.spyOn(customerPortalApi, 'getTransactions').mockResolvedValue({
       content: [
         {
@@ -114,54 +125,58 @@ describe('Phase 2D Customer Dashboard & Self-Service Portal Pages', () => {
     expect(screen.getByText('NG1000000101')).toBeInTheDocument();
     expect(screen.getByText('NG1000000102')).toBeInTheDocument();
     expect(screen.getByText('ALICE-TX-501')).toBeInTheDocument();
+    expect(screen.getByText('REQ-PEND-001')).toBeInTheDocument();
     expect(screen.getByText('CUST-#77')).toBeInTheDocument();
   });
 
-  it('opens a new account in CustomerAccountsPage without passing customerId from client', async () => {
+  it('submits a pending bank account opening request in CustomerAccountsPage without passing customerId', async () => {
     const getAccountsSpy = vi
       .spyOn(customerPortalApi, 'getAccounts')
-      .mockResolvedValueOnce(SAMPLE_ACCOUNTS)
+      .mockResolvedValue(SAMPLE_ACCOUNTS);
+    const getReqSpy = vi
+      .spyOn(customerPortalApi, 'getAccountRequests')
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
-        ...SAMPLE_ACCOUNTS,
         {
-          id: 103,
-          accountNumber: 'NG1000000103',
+          id: 11,
+          requestId: 'REQ-NEW-103',
           customerId: 77,
-          customerName: 'Alice Customer',
           accountType: 'CURRENT',
-          balance: 2500,
-          status: 'ACTIVE',
-          createdAt: '2026-12-02T15:00:00',
-          updatedAt: '2026-12-02T15:00:00',
+          initialBalance: 2500,
+          status: 'PENDING',
+          requestedAt: '2026-12-10T12:00:00',
         },
       ]);
-    const openSpy = vi.spyOn(customerPortalApi, 'openAccount').mockResolvedValue({
-      id: 103,
-      accountNumber: 'NG1000000103',
+    const submitSpy = vi.spyOn(customerPortalApi, 'submitAccountRequest').mockResolvedValue({
+      id: 11,
+      requestId: 'REQ-NEW-103',
       customerId: 77,
-      customerName: 'Alice Customer',
       accountType: 'CURRENT',
-      balance: 2500,
-      status: 'ACTIVE',
+      initialBalance: 2500,
+      status: 'PENDING',
     });
 
     renderWithAuth(<CustomerAccountsPage />, '/customer/accounts');
 
     await waitFor(() => expect(screen.getByText('NG1000000101')).toBeInTheDocument());
-    fireEvent.click(screen.getByRole('button', { name: /Open New Account/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Request New Account/i }));
 
     fireEvent.change(screen.getByLabelText(/Account Type/i), { target: { value: 'CURRENT' } });
     fireEvent.change(screen.getByLabelText(/Initial Opening Deposit/i), {
       target: { value: '2500' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /Create Account/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit Account Request/i }));
 
     await waitFor(() =>
-      expect(openSpy).toHaveBeenCalledWith({ accountType: 'CURRENT', initialBalance: 2500 })
+      expect(submitSpy).toHaveBeenCalledWith({ accountType: 'CURRENT', initialBalance: 2500 })
     );
-    expect(openSpy.mock.calls[0][0].customerId).toBeUndefined();
-    await waitFor(() => expect(screen.getByText('NG1000000103')).toBeInTheDocument());
+    expect(submitSpy.mock.calls[0][0].customerId).toBeUndefined();
+    await waitFor(() => expect(screen.getByText('REQ-NEW-103')).toBeInTheDocument());
+    expect(
+      screen.getByText(/Your bank account opening request has been submitted successfully\. It is awaiting admin approval\./i)
+    ).toBeInTheDocument();
     expect(getAccountsSpy).toHaveBeenCalledTimes(2);
+    expect(getReqSpy).toHaveBeenCalledTimes(2);
   });
 
   it('executes customer deposit and transfer with confirmation dialog, receipt, and 403 error display', async () => {

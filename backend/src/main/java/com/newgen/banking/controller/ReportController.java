@@ -3,6 +3,7 @@ package com.newgen.banking.controller;
 import com.newgen.banking.dto.ReportDtos.CustomerHistoryRow;
 import com.newgen.banking.dto.ReportDtos.DailyVolumeRow;
 import com.newgen.banking.dto.ReportDtos.FailedByReasonRow;
+import com.newgen.banking.dto.ReportDtos.FailedCategoryAnalyticsResponse;
 import com.newgen.banking.dto.ReportDtos.HighActivityAccountRow;
 import com.newgen.banking.dto.ReportDtos.TopAccountVolumeRow;
 import com.newgen.banking.service.ReportService;
@@ -41,6 +42,13 @@ public class ReportController {
         return ResponseEntity.ok(reportService.getFailedTransactionsByReason());
     }
 
+    @GetMapping("/failed-by-category")
+    public ResponseEntity<FailedCategoryAnalyticsResponse> getFailedTransactionsByCategory(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fromDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate toDate) {
+        return ResponseEntity.ok(reportService.getFailedTransactionsByCategory(fromDate, toDate));
+    }
+
     @GetMapping("/daily-volume")
     public ResponseEntity<List<DailyVolumeRow>> getDailyVolumeByType(
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fromDate,
@@ -50,7 +58,10 @@ public class ReportController {
 
     @GetMapping("/high-activity-accounts")
     public ResponseEntity<List<HighActivityAccountRow>> getHighActivityAccounts(
-            @RequestParam(defaultValue = "10") int minTxCount) {
+            @RequestParam(defaultValue = "10") Integer minTxCount) {
+        if (minTxCount == null) {
+            throw new IllegalArgumentException("Minimum successful transactions threshold is required");
+        }
         return ResponseEntity.ok(reportService.getAccountsWithMoreThanNTransactions(minTxCount));
     }
 

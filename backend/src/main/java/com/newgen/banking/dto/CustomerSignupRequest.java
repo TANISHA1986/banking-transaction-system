@@ -35,6 +35,9 @@ public record CustomerSignupRequest(
 
         @NotBlank(message = "Password is required")
         @Size(min = 8, max = 128, message = "Password must be between 8 and 128 characters")
-        String password
+        String password,
+
+        @NotBlank(message = "Confirm password is required")
+        String confirmPassword
 ) {
 }

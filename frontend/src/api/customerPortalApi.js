@@ -34,6 +34,23 @@ export const customerPortalApi = {
     return data;
   },
 
+  async getAccountRequests() {
+    const { data } = await apiClient.get('/api/customer/account-requests');
+    return data;
+  },
+
+  async submitAccountRequest(payload) {
+    const { data } = await apiClient.post('/api/customer/account-requests', payload);
+    return data;
+  },
+
+  async getAccountRequestById(requestId) {
+    const { data } = await apiClient.get(
+      `/api/customer/account-requests/${encodeURIComponent(requestId)}`
+    );
+    return data;
+  },
+
   async getTransactions({
     page = 0,
     size = 20,

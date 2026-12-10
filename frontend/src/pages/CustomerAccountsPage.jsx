@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { ArrowRight, CreditCard, Eye, Plus, RefreshCw, Wallet } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Clock, CreditCard, Eye, Plus, RefreshCw, Wallet } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { customerPortalApi } from '../api/customerPortalApi';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -17,12 +17,14 @@ export function CustomerAccountsPage() {
   const { addToast } = useToast();
 
   const [accounts, setAccounts] = useState([]);
+  const [accountRequests, setAccountRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
 
   const [openModal, setOpenModal] = useState(false);
   const [createError, setCreateError] = useState(null);
+  const [submitConfirmation, setSubmitConfirmation] = useState(null);
 
   const [inspectedAccount, setInspectedAccount] = useState(null);
   const [inspectLoading, setInspectLoading] = useState(false);
@@ -40,17 +42,24 @@ export function CustomerAccountsPage() {
     },
   });
 
-  const loadAccounts = useCallback(async () => {
-    const list = await customerPortalApi.getAccounts();
-    return Array.isArray(list) ? list : [];
+  const loadAccountData = useCallback(async () => {
+    const [acctList, reqList] = await Promise.all([
+      customerPortalApi.getAccounts(),
+      customerPortalApi.getAccountRequests ? customerPortalApi.getAccountRequests() : Promise.resolve([]),
+    ]);
+    return {
+      accounts: Array.isArray(acctList) ? acctList : [],
+      requests: Array.isArray(reqList) ? reqList : [],
+    };
   }, []);
 
   useEffect(() => {
     let active = true;
-    loadAccounts()
-      .then((list) => {
+    loadAccountData()
+      .then((res) => {
         if (!active) return;
-        setAccounts(list);
+        setAccounts(res.accounts);
+        setAccountRequests(res.requests);
         setError(null);
       })
       .catch((err) => {
@@ -63,14 +72,15 @@ export function CustomerAccountsPage() {
     return () => {
       active = false;
     };
-  }, [loadAccounts]);
+  }, [loadAccountData]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
     setError(null);
     try {
-      const list = await loadAccounts();
-      setAccounts(list);
+      const res = await loadAccountData();
+      setAccounts(res.accounts);
+      setAccountRequests(res.requests);
     } catch (err) {
       setError(err);
     } finally {
@@ -81,25 +91,34 @@ export function CustomerAccountsPage() {
 
   const handleOpenAccountSubmit = async (values) => {
     setCreateError(null);
+    setSubmitConfirmation(null);
     try {
       // Never pass customerId from client input; backend binds strictly to authenticated customer
-      const created = await customerPortalApi.openAccount({
+      const submitted = await customerPortalApi.submitAccountRequest({
         accountType: values.accountType,
         initialBalance:
           values.initialBalance === '' || values.initialBalance === null
             ? 0
             : Number(values.initialBalance),
       });
+      const confirmMsg =
+        'Your bank account opening request has been submitted successfully. It is awaiting admin approval.';
+      setSubmitConfirmation({
+        requestId: submitted?.requestId,
+        accountType: submitted?.accountType || values.accountType,
+        message: confirmMsg,
+      });
       addToast({
         type: 'success',
-        title: 'Account Opened',
-        message: `${created.accountNumber} (${created.accountType}) created with ${formatINR(created.balance)}.`,
+        title: 'Request Submitted',
+        message: confirmMsg,
       });
       setOpenModal(false);
       reset({ accountType: 'SAVINGS', initialBalance: '0.00' });
       try {
-        const list = await loadAccounts();
-        setAccounts(list);
+        const res = await loadAccountData();
+        setAccounts(res.accounts);
+        setAccountRequests(res.requests);
       } catch (reloadErr) {
         setError(reloadErr);
       }
@@ -129,7 +148,7 @@ export function CustomerAccountsPage() {
     <div className="space-y-6">
       <PageHeader
         title="My Bank Accounts"
-        subtitle="Inspect live balances and statuses, or open a new Savings or Current account under your profile."
+        subtitle="Inspect active accounts and balances, or submit a Savings/Current account opening request for administrator approval."
         breadcrumbs={[
           { label: 'Customer Portal', to: '/customer/dashboard' },
           { label: 'My Accounts' },
@@ -154,11 +173,26 @@ export function CustomerAccountsPage() {
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#0B1F3A] px-3.5 text-xs font-semibold text-white hover:bg-[#132B4C]"
             >
               <Plus className="h-3.5 w-3.5 text-[#C59B27]" />
-              Open New Account
+              Request New Account
             </button>
           </div>
         }
       />
+
+      {submitConfirmation && (
+        <div
+          role="status"
+          className="flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900"
+        >
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+          <div>
+            <p className="font-semibold">
+              {submitConfirmation.message}
+              {submitConfirmation.requestId ? ` (Request ID: ${submitConfirmation.requestId})` : ''}
+            </p>
+          </div>
+        </div>
+      )}
 
       {!loading && !error && (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -195,8 +229,8 @@ export function CustomerAccountsPage() {
       {!loading && !error && accounts.length === 0 && (
         <EmptyState
           icon={CreditCard}
-          title="No accounts found"
-          description="Open a new SAVINGS or CURRENT account to begin banking with BankCore."
+          title="No approved bank accounts yet"
+          description="Submit an account opening request to begin banking with BankCore once an administrator approves it."
           action={
             <button
               type="button"
@@ -204,7 +238,7 @@ export function CustomerAccountsPage() {
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B1F3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132B4C]"
             >
               <Plus className="h-3.5 w-3.5 text-[#C59B27]" />
-              Open New Account
+              Request New Account
             </button>
           }
         />
@@ -262,16 +296,81 @@ export function CustomerAccountsPage() {
         </div>
       )}
 
-      {/* Open Account Modal */}
+      {/* Account Opening Requests Tracker */}
+      {!loading && !error && (
+        <section className="space-y-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">My Account Opening Requests</h2>
+            <p className="text-xs text-slate-500">
+              Track your submitted requests awaiting administrator review or decision details
+            </p>
+          </div>
+
+          {accountRequests.length === 0 ? (
+            <EmptyState
+              icon={Clock}
+              title="No account opening requests submitted"
+              description="Submit a Savings or Current account opening request to track its approval status here."
+            />
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {accountRequests.map((req) => (
+                <div
+                  key={req.requestId || req.id}
+                  className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-mono text-xs font-bold text-[#0B1F3A]">{req.requestId}</p>
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        Submitted {formatDateTime(req.requestedAt)}
+                      </p>
+                    </div>
+                    <StatusBadge status={req.status} showDot />
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2">
+                      <StatusBadge status={req.accountType} />
+                      <span className="font-semibold text-slate-800 tabular-nums">
+                        Opening Deposit: {formatINR(req.initialBalance)}
+                      </span>
+                    </div>
+                    {req.createdAccountNumber && (
+                      <span className="font-mono text-xs font-semibold text-emerald-700">
+                        Account: {req.createdAccountNumber}
+                      </span>
+                    )}
+                  </div>
+
+                  {req.status === 'PENDING' && (
+                    <p className="mt-2.5 rounded-lg bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800">
+                      Awaiting administrator review before account activation.
+                    </p>
+                  )}
+
+                  {req.status === 'REJECTED' && req.rejectionReason && (
+                    <p className="mt-2.5 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-[11px] text-red-800">
+                      <strong>Rejection Reason:</strong> {req.rejectionReason}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Submit Account Opening Request Modal */}
       <Modal
         open={openModal}
         onClose={() => setOpenModal(false)}
-        title="Open New Bank Account"
-        subtitle="Creates an account directly under your verified customer profile."
+        title="Submit Bank Account Opening Request"
+        subtitle="Your request enters PENDING review and is activated once approved by an administrator."
       >
         {createError && (
           <div className="mb-4">
-            <ErrorState title="Could not open account" error={createError} />
+            <ErrorState title="Could not submit account opening request" error={createError} />
           </div>
         )}
 
@@ -332,7 +431,7 @@ export function CustomerAccountsPage() {
               disabled={isSubmitting}
               className="rounded-lg bg-[#0B1F3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132B4C] disabled:opacity-60"
             >
-              {isSubmitting ? 'Opening...' : 'Create Account'}
+              {isSubmitting ? 'Submitting...' : 'Submit Account Request'}
             </button>
           </div>
         </form>
