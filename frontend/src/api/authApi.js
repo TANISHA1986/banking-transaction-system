@@ -10,13 +10,40 @@ export const authApi = {
     return data;
   },
 
-  async customerSignup({ username, fullName, email, phone, password, confirmPassword }) {
+  async sendSignupEmailOtp({ email }) {
+    const { data } = await apiClient.post(
+      '/api/auth/customer/email-otp/send',
+      { email },
+      { _skipAuth: true }
+    );
+    return data;
+  },
+
+  async verifySignupEmailOtp({ email, otp }) {
+    const { data } = await apiClient.post(
+      '/api/auth/customer/email-otp/verify',
+      { email, otp },
+      { _skipAuth: true }
+    );
+    return data;
+  },
+
+  async customerSignup({
+    username,
+    fullName,
+    email,
+    phone,
+    password,
+    confirmPassword,
+    verificationToken,
+  }) {
     const payload = {
       username,
       fullName,
       email,
       password,
       ...(confirmPassword !== undefined ? { confirmPassword } : {}),
+      ...(verificationToken ? { verificationToken } : {}),
       ...(phone && String(phone).trim() ? { phone: String(phone).trim() } : {}),
     };
     const { data } = await apiClient.post('/api/auth/customer/signup', payload, {

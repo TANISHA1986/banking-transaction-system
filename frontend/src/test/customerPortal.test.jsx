@@ -540,4 +540,48 @@ describe('Phase 2D Customer Dashboard & Self-Service Portal Pages', () => {
       expect(getTxSpy).toHaveBeenCalledWith(expect.objectContaining({ search: 'RETRY-OK' }))
     );
   });
+
+  it('renders empty account opening requests cleanly and surfaces HTTP 500 errors with retry recovery on CustomerDashboardPage', async () => {
+    vi.spyOn(customerPortalApi, 'getProfile').mockResolvedValue({
+      id: 77,
+      fullName: 'Alice Customer',
+      email: 'alice@example.com',
+      phone: '9876543210',
+      createdAt: '2026-12-01T09:00:00',
+    });
+    vi.spyOn(customerPortalApi, 'getAccounts').mockResolvedValue([]);
+    vi.spyOn(customerPortalApi, 'getTransactions').mockResolvedValue({
+      content: [],
+      page: 0,
+      size: 6,
+      totalElements: 0,
+      totalPages: 0,
+      first: true,
+      last: true,
+    });
+    const reqSpy = vi
+      .spyOn(customerPortalApi, 'getAccountRequests')
+      .mockRejectedValueOnce(
+        new ApiClientError({
+          status: 500,
+          error: 'Internal Server Error',
+          message: 'An unexpected internal error occurred',
+        })
+      )
+      .mockResolvedValueOnce([]);
+
+    renderWithAuth(<CustomerDashboardPage />);
+
+    await waitFor(() =>
+      expect(screen.getByText('Unable to load your BankCore overview')).toBeInTheDocument()
+    );
+    expect(screen.getByText(/An unexpected internal error occurred/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }));
+
+    await waitFor(() =>
+      expect(screen.getByText('No account opening requests yet')).toBeInTheDocument()
+    );
+    expect(reqSpy).toHaveBeenCalledTimes(2);
+  });
 });

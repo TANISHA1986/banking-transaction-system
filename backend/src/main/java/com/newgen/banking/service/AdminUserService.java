@@ -93,6 +93,7 @@ public class AdminUserService {
         user.setRole(request.role());
         user.setCustomer(linkedCustomer);
         user.setEnabled(true);
+        user.setEmailVerified(true);
         user.setTokenVersion(1L);
 
         BankUser saved = bankUserRepository.save(user);

@@ -1,7 +1,7 @@
 package com.newgen.banking.dto;
 
 import com.newgen.banking.entity.UserRole;
-import jakarta.validation.constraints.Email;
+import com.newgen.banking.validation.ValidBankEmail;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -24,7 +24,7 @@ public record CreateUserRequest(
         String fullName,
 
         @NotBlank(message = "Email is required")
-        @Email(message = "Enter a valid email address")
+        @ValidBankEmail
         @Size(max = 150, message = "Email cannot exceed 150 characters")
         String email,
 

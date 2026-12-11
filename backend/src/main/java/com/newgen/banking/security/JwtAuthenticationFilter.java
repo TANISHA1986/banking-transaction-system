@@ -1,5 +1,6 @@
 package com.newgen.banking.security;
 
+import com.newgen.banking.entity.UserRole;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.JwtException;
@@ -74,6 +75,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
                 if (!userDetails.isEnabled()) {
                     request.setAttribute(AUTH_ERROR_ATTR, "User account is disabled");
+                    SecurityContextHolder.clearContext();
+                    filterChain.doFilter(request, response);
+                    return;
+                }
+
+                if (userDetails.getRole() == UserRole.CUSTOMER && !userDetails.isEmailVerified()) {
+                    request.setAttribute(AUTH_ERROR_ATTR, "Customer email address is not verified");
                     SecurityContextHolder.clearContext();
                     filterChain.doFilter(request, response);
                     return;

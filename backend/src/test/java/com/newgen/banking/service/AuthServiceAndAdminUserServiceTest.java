@@ -53,6 +53,9 @@ class AuthServiceAndAdminUserServiceTest {
     @Mock
     private JwtService jwtService;
 
+    @Mock
+    private EmailVerificationService emailVerificationService;
+
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
     @Test
@@ -112,7 +115,7 @@ class AuthServiceAndAdminUserServiceTest {
     @Test
     void changePassword_ShouldValidateCurrentAndConfirmPasswordAndHashWithBcrypt() {
         AuthService authService = new AuthService(
-                authenticationManager, bankUserRepository, customerRepository, passwordEncoder, jwtService);
+                authenticationManager, bankUserRepository, customerRepository, passwordEncoder, jwtService, emailVerificationService);
         BankUser admin = buildUser(1L, "admin", UserRole.ADMIN, 1L);
         admin.setPasswordHash(passwordEncoder.encode("CurrentPass#2026"));
 
@@ -155,7 +158,7 @@ class AuthServiceAndAdminUserServiceTest {
     @Test
     void loginAndLogout_ShouldIssueJwtAndIncrementTokenVersionOnLogout() {
         AuthService authService = new AuthService(
-                authenticationManager, bankUserRepository, customerRepository, passwordEncoder, jwtService);
+                authenticationManager, bankUserRepository, customerRepository, passwordEncoder, jwtService, emailVerificationService);
         BankUser admin = buildUser(1L, "admin", UserRole.ADMIN, 1L);
 
         when(authenticationManager.authenticate(any(UsernamePasswordAuthenticationToken.class)))
@@ -177,7 +180,7 @@ class AuthServiceAndAdminUserServiceTest {
     @Test
     void login_ShouldThrowBadCredentials_WhenAuthenticationFails() {
         AuthService authService = new AuthService(
-                authenticationManager, bankUserRepository, customerRepository, passwordEncoder, jwtService);
+                authenticationManager, bankUserRepository, customerRepository, passwordEncoder, jwtService, emailVerificationService);
         when(authenticationManager.authenticate(any()))
                 .thenThrow(new BadCredentialsException("Bad credentials"));
 
@@ -188,7 +191,7 @@ class AuthServiceAndAdminUserServiceTest {
     @Test
     void customerSignup_ShouldCreateLinkedCustomerAndRejectExistingCustomerEmail() {
         AuthService authService = new AuthService(
-                authenticationManager, bankUserRepository, customerRepository, passwordEncoder, jwtService);
+                authenticationManager, bankUserRepository, customerRepository, passwordEncoder, jwtService, emailVerificationService);
 
         when(bankUserRepository.existsByUsernameIgnoreCase("ananya.rao")).thenReturn(false);
         when(bankUserRepository.existsByEmailIgnoreCase("ananya@example.com")).thenReturn(false);
@@ -209,16 +212,17 @@ class AuthServiceAndAdminUserServiceTest {
 
         LoginResponse signup = authService.customerSignup(new CustomerSignupRequest(
                 "Ananya.Rao", "Ananya Rao", "Ananya@Example.com", "9876543210",
-                "CustSecret#2026", "CustSecret#2026"));
+                "CustSecret#2026", "CustSecret#2026", "verify-tok-1"));
 
         assertEquals(UserRole.CUSTOMER, signup.user().role());
         assertEquals(44L, signup.user().customerId());
         assertEquals("customer.jwt.token", signup.token());
+        verify(emailVerificationService).consumeVerifiedEmailToken("ananya@example.com", "verify-tok-1");
 
         // Mismatched confirm password must be rejected before touching database
         assertThrows(IllegalArgumentException.class, () -> authService.customerSignup(
                 new CustomerSignupRequest("mismatch", "Mismatch User", "mismatch@example.com", "9999999998",
-                        "Secret#2026", "Different#2026")));
+                        "Secret#2026", "Different#2026", "verify-tok-2")));
 
         // Existing customer email in `customers` must be blocked from public signup takeover
         when(bankUserRepository.existsByUsernameIgnoreCase("attacker")).thenReturn(false);
@@ -227,7 +231,17 @@ class AuthServiceAndAdminUserServiceTest {
 
         assertThrows(DuplicateResourceException.class, () -> authService.customerSignup(
                 new CustomerSignupRequest("attacker", "Attacker", "seeded@example.com", "9999999999",
-                        "Secret#2026", "Secret#2026")));
+                        "Secret#2026", "Secret#2026", "verify-tok-3")));
+
+        // Unverified CUSTOMER login must be blocked
+        BankUser unverifiedCustomer = buildUser(90L, "unverified.cust", UserRole.CUSTOMER, 1L);
+        unverifiedCustomer.setEmailVerified(false);
+        when(authenticationManager.authenticate(any(UsernamePasswordAuthenticationToken.class)))
+                .thenReturn(new UsernamePasswordAuthenticationToken("unverified.cust", null));
+        when(bankUserRepository.findByUsernameIgnoreCase("unverified.cust"))
+                .thenReturn(Optional.of(unverifiedCustomer));
+        assertThrows(org.springframework.security.authentication.DisabledException.class, () ->
+                authService.login(new LoginRequest("unverified.cust", "Secret#2026")));
     }
 
     private BankUser buildUser(Long id, String username, UserRole role, long tokenVersion) {
@@ -239,6 +253,7 @@ class AuthServiceAndAdminUserServiceTest {
         user.setPasswordHash("hashed");
         user.setRole(role);
         user.setEnabled(true);
+        user.setEmailVerified(true);
         user.setTokenVersion(tokenVersion);
         return user;
     }

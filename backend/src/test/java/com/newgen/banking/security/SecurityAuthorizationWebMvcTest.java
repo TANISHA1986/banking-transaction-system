@@ -13,19 +13,24 @@ import com.newgen.banking.controller.DashboardController;
 import com.newgen.banking.controller.HealthController;
 import com.newgen.banking.controller.SystemController;
 import com.newgen.banking.controller.TransactionController;
+import com.newgen.banking.dto.AccountOpeningRequestResponse;
 import com.newgen.banking.dto.AccountResponse;
 import com.newgen.banking.dto.CustomerResponse;
 import com.newgen.banking.dto.CustomerSignupRequest;
 import com.newgen.banking.dto.DashboardSummaryResponse;
+import com.newgen.banking.dto.EmailOtpSendResponse;
 import com.newgen.banking.dto.LoginRequest;
 import com.newgen.banking.dto.LoginResponse;
+import com.newgen.banking.dto.SendEmailOtpRequest;
 import com.newgen.banking.dto.SystemMetricsResponse;
 import com.newgen.banking.dto.TransactionResponse;
 import com.newgen.banking.dto.UserSummaryDto;
+import com.newgen.banking.entity.AccountOpeningRequestStatus;
 import com.newgen.banking.entity.AccountStatus;
 import com.newgen.banking.entity.AccountType;
 import com.newgen.banking.entity.BankUser;
 import com.newgen.banking.entity.Customer;
+import com.newgen.banking.entity.NotificationStatus;
 import com.newgen.banking.entity.TransactionStatus;
 import com.newgen.banking.entity.TransactionType;
 import com.newgen.banking.entity.UserRole;
@@ -37,12 +42,14 @@ import com.newgen.banking.service.AuthService;
 import com.newgen.banking.service.BatchTransactionService;
 import com.newgen.banking.service.CustomerPortalService;
 import com.newgen.banking.service.DashboardService;
+import com.newgen.banking.service.EmailVerificationService;
 import com.newgen.banking.service.SystemMetricsService;
 import com.newgen.banking.service.TransactionService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.InvalidDataAccessResourceUsageException;
 import org.springframework.http.MediaType;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.security.authentication.BadCredentialsException;
@@ -125,6 +132,9 @@ class SecurityAuthorizationWebMvcTest {
 
     @MockitoBean
     private AccountOpeningRequestService accountOpeningRequestService;
+
+    @MockitoBean
+    private EmailVerificationService emailVerificationService;
 
     @Test
     void login_ShouldReturnJwtAndRejectInvalidPassword() throws Exception {
@@ -357,7 +367,8 @@ class SecurityAuthorizationWebMvcTest {
                                   "email": "portal@example.com",
                                   "phone": "9876543210",
                                   "password": "CustomerPass#2026",
-                                  "confirmPassword": "CustomerPass#2026"
+                                  "confirmPassword": "CustomerPass#2026",
+                                  "verificationToken": "tok-verified-1"
                                 }
                                 """))
                 .andExpect(status().isCreated())
@@ -412,6 +423,94 @@ class SecurityAuthorizationWebMvcTest {
                 .andExpect(status().isForbidden());
     }
 
+    @Test
+    void customerAccountRequests_ShouldReturnListOrEmptyArray_AndEnforceRoleAndErrorHandling() throws Exception {
+        BankUser customerUser = buildCustomerUser(21L, "portal.cust", 77L, 1L);
+        when(userDetailsService.loadUserByUsername("portal.cust"))
+                .thenReturn(new BankUserDetails(customerUser));
+        String customerToken = jwtService.generateToken(customerUser);
+
+        // 1. Populated account opening requests bound strictly to customerId=77
+        AccountOpeningRequestResponse sampleRequest = new AccountOpeningRequestResponse(
+                10L, "REQ-WEB-10", 77L, "Portal Customer", "portal@example.com",
+                AccountType.SAVINGS, BigDecimal.ZERO, AccountOpeningRequestStatus.PENDING,
+                null, LocalDateTime.now(), null, null, null, null, null,
+                NotificationStatus.NOT_APPLICABLE, null, null
+        );
+        when(accountOpeningRequestService.getOwnRequests(77L)).thenReturn(List.of(sampleRequest));
+
+        mockMvc.perform(get("/api/customer/account-requests")
+                        .header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].requestId").value("REQ-WEB-10"))
+                .andExpect(jsonPath("$[0].customerId").value(77))
+                .andExpect(jsonPath("$[0].status").value("PENDING"));
+
+        // 2. Empty requests returns 200 OK [] rather than HTTP 500
+        when(accountOpeningRequestService.getOwnRequests(77L)).thenReturn(List.of());
+        mockMvc.perform(get("/api/customer/account-requests")
+                        .header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").isArray())
+                .andExpect(jsonPath("$.length()").value(0));
+
+        // 3. Unauthenticated caller receives 401
+        mockMvc.perform(get("/api/customer/account-requests"))
+                .andExpect(status().isUnauthorized());
+
+        // 4. ADMIN caller is restricted from customer self-service endpoint (403)
+        BankUser admin = buildUser(1L, "admin", UserRole.ADMIN, 1L, true);
+        when(userDetailsService.loadUserByUsername("admin")).thenReturn(new BankUserDetails(admin));
+        String adminToken = jwtService.generateToken(admin);
+        mockMvc.perform(get("/api/customer/account-requests")
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isForbidden());
+
+        // 5. Customer user missing linked customerId receives 403 Forbidden
+        BankUser unlinkedCustomer = buildUser(22L, "unlinked.cust", UserRole.CUSTOMER, 1L, true);
+        when(userDetailsService.loadUserByUsername("unlinked.cust"))
+                .thenReturn(new BankUserDetails(unlinkedCustomer));
+        String unlinkedToken = jwtService.generateToken(unlinkedCustomer);
+        mockMvc.perform(get("/api/customer/account-requests")
+                        .header("Authorization", "Bearer " + unlinkedToken))
+                .andExpect(status().isForbidden());
+
+        // 6. Underlying database failure returns structured 500 rather than hiding exception
+        when(accountOpeningRequestService.getOwnRequests(77L))
+                .thenThrow(new InvalidDataAccessResourceUsageException("relation \"account_opening_requests\" does not exist"));
+        mockMvc.perform(get("/api/customer/account-requests")
+                        .header("Authorization", "Bearer " + customerToken))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.status").value(500));
+
+        // 7. Unverified CUSTOMER JWT must be rejected with 401 on protected customer endpoints
+        BankUser unverifiedCust = buildCustomerUser(25L, "unverified.cust", 88L, 1L);
+        unverifiedCust.setEmailVerified(false);
+        when(userDetailsService.loadUserByUsername("unverified.cust"))
+                .thenReturn(new BankUserDetails(unverifiedCust));
+        String unverifiedToken = jwtService.generateToken(unverifiedCust);
+        mockMvc.perform(get("/api/customer/account-requests")
+                        .header("Authorization", "Bearer " + unverifiedToken))
+                .andExpect(status().isUnauthorized());
+
+        // 8. Email OTP send endpoint must reject malformed email addresses (400 Bad Request)
+        for (String badEmail : new String[]{"tanisha@", "tanisha.com", "tanisha@gmail", "@gmail.com"}) {
+            mockMvc.perform(post("/api/auth/customer/email-otp/send")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"email\":\"" + badEmail + "\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.validationErrors.email").value("Enter a valid email address"));
+        }
+
+        when(emailVerificationService.sendSignupOtp(any(SendEmailOtpRequest.class)))
+                .thenReturn(new EmailOtpSendResponse("Verification code sent.", "t***@example.com", 600L, 60L));
+        mockMvc.perform(post("/api/auth/customer/email-otp/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"tanisha@example.com\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.expiresInSeconds").value(600));
+    }
+
     private BankUser buildCustomerUser(Long id, String username, Long customerId, long tokenVersion) {
         Customer c = new Customer();
         c.setId(customerId);
@@ -430,6 +529,7 @@ class SecurityAuthorizationWebMvcTest {
         user.setRole(role);
         user.setTokenVersion(tokenVersion);
         user.setEnabled(enabled);
+        user.setEmailVerified(true);
         return user;
     }
 }

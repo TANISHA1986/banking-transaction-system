@@ -80,6 +80,7 @@ class JwtServiceTest {
         user.setEmail(username + "@bankcore.local");
         user.setRole(role);
         user.setEnabled(true);
+        user.setEmailVerified(true);
         user.setTokenVersion(tokenVersion);
         return user;
     }

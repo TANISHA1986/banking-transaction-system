@@ -297,12 +297,16 @@ public class AccountOpeningRequestService {
         validatePositiveId(id);
         AccountOpeningRequestResponse snapshot = transactionTemplate.execute(status -> {
             requireAdminUser(adminUsername);
-            AccountOpeningRequest req = requestRepository.findWithDetailsById(id)
+            AccountOpeningRequest req = requestRepository.findByIdForUpdate(id)
                     .orElseThrow(() -> new ResourceNotFoundException(
                             "Account opening request not found with ID: " + id));
             if (req.getStatus() == AccountOpeningRequestStatus.PENDING) {
                 throw new IllegalArgumentException(
                         "Cannot send decision email while request is still PENDING");
+            }
+            if (req.getNotificationStatus() == NotificationStatus.SENT) {
+                throw new DuplicateResourceException(
+                        "Notification email has already been sent for request '" + req.getRequestId() + "'");
             }
             return AccountOpeningRequestResponse.from(req);
         });

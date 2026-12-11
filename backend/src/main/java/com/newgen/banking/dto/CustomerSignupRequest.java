@@ -1,13 +1,14 @@
 package com.newgen.banking.dto;
 
-import jakarta.validation.constraints.Email;
+import com.newgen.banking.validation.ValidBankEmail;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 /**
  * Request payload for public customer self-registration.
- * Server-side signup strictly enforces {@code UserRole.CUSTOMER} and creates a linked Customer profile.
+ * Server-side signup strictly enforces {@code UserRole.CUSTOMER}, email ownership verification,
+ * and creates a linked Customer profile.
  */
 public record CustomerSignupRequest(
         @NotBlank(message = "Username is required")
@@ -23,7 +24,7 @@ public record CustomerSignupRequest(
         String fullName,
 
         @NotBlank(message = "Email is required")
-        @Email(message = "Enter a valid email address")
+        @ValidBankEmail
         @Size(max = 150, message = "Email cannot exceed 150 characters")
         String email,
 
@@ -38,6 +39,9 @@ public record CustomerSignupRequest(
         String password,
 
         @NotBlank(message = "Confirm password is required")
-        String confirmPassword
+        String confirmPassword,
+
+        @NotBlank(message = "Please verify your email address before completing signup")
+        String verificationToken
 ) {
 }

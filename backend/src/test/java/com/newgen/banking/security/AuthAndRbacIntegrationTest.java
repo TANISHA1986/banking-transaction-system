@@ -1,23 +1,30 @@
 package com.newgen.banking.security;
 
 import com.newgen.banking.entity.BankUser;
+import com.newgen.banking.entity.EmailVerification;
 import com.newgen.banking.entity.UserRole;
 import com.newgen.banking.repository.AccountOpeningRequestRepository;
 import com.newgen.banking.repository.AccountRepository;
 import com.newgen.banking.repository.BankTransactionRepository;
 import com.newgen.banking.repository.BankUserRepository;
 import com.newgen.banking.repository.CustomerRepository;
+import com.newgen.banking.repository.EmailVerificationRepository;
 import com.newgen.banking.repository.FailedTransactionRepository;
 import com.newgen.banking.repository.TransactionAuditRepository;
+import jakarta.mail.Session;
+import jakarta.mail.internet.MimeMessage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -26,9 +33,16 @@ import tools.jackson.databind.ObjectMapper;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.time.LocalDateTime;
+import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -56,12 +70,18 @@ class AuthAndRbacIntegrationTest {
     @Autowired private AccountRepository accountRepository;
     @Autowired private AccountOpeningRequestRepository accountOpeningRequestRepository;
     @Autowired private CustomerRepository customerRepository;
+    @Autowired private EmailVerificationRepository emailVerificationRepository;
     @Autowired private TransactionTemplate transactionTemplate;
+
+    @MockitoBean
+    private JavaMailSender javaMailSender;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @BeforeEach
     void verifyTestDbAndClean() {
+        lenient().when(javaMailSender.createMimeMessage())
+                .thenAnswer(inv -> new MimeMessage((Session) null));
         cleanAllTables();
     }
 
@@ -82,7 +102,59 @@ class AuthAndRbacIntegrationTest {
             accountRepository.deleteAllInBatch();
             bankUserRepository.deleteAllInBatch();
             customerRepository.deleteAllInBatch();
+            emailVerificationRepository.deleteAllInBatch();
         });
+    }
+
+    private String verifyEmailViaOtpFlow(String email) throws Exception {
+        mockMvc.perform(post("/api/auth/customer/email-otp/send")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\"}"))
+                .andExpect(status().isOk());
+
+        ArgumentCaptor<MimeMessage> mailCaptor = ArgumentCaptor.forClass(MimeMessage.class);
+        verify(javaMailSender, atLeastOnce()).send(mailCaptor.capture());
+        MimeMessage latest = mailCaptor.getValue();
+        latest.saveChanges();
+        String bodyText = extractContentRecursive(latest.getContent());
+        Matcher matcher = Pattern.compile("\\b(\\d{6})\\b").matcher(bodyText);
+        assertTrue(matcher.find(), "Expected 6-digit OTP in sent verification email");
+        String otp = matcher.group(1);
+
+        MvcResult verifyRes = mockMvc.perform(post("/api/auth/customer/email-otp/verify")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\",\"otp\":\"" + otp + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.verified").value(true))
+                .andReturn();
+        return objectMapper.readTree(verifyRes.getResponse().getContentAsString())
+                .get("verificationToken").asText();
+    }
+
+    private String seedVerifiedToken(String email) {
+        EmailVerification ev = new EmailVerification();
+        ev.setEmail(email);
+        ev.setOtpHash(passwordEncoder.encode("000000"));
+        ev.setExpiresAt(LocalDateTime.now().plusMinutes(10));
+        ev.setLastSentAt(LocalDateTime.now());
+        ev.setVerified(true);
+        ev.setVerifiedAt(LocalDateTime.now());
+        String token = UUID.randomUUID().toString();
+        ev.setVerificationToken(token);
+        ev.setVerificationExpiresAt(LocalDateTime.now().plusMinutes(30));
+        emailVerificationRepository.saveAndFlush(ev);
+        return token;
+    }
+
+    private String extractContentRecursive(Object content) throws Exception {
+        if (content instanceof jakarta.mail.Multipart multipart) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < multipart.getCount(); i++) {
+                sb.append(extractContentRecursive(multipart.getBodyPart(i).getContent())).append('\n');
+            }
+            return sb.toString();
+        }
+        return String.valueOf(content);
     }
 
     private void verifyBankingTestDatabase() {
@@ -105,6 +177,7 @@ class AuthAndRbacIntegrationTest {
         admin.setPasswordHash(passwordEncoder.encode("AdminSecret#2026"));
         admin.setRole(UserRole.ADMIN);
         admin.setEnabled(true);
+        admin.setEmailVerified(true);
         admin.setTokenVersion(1L);
         bankUserRepository.saveAndFlush(admin);
 
@@ -261,6 +334,7 @@ class AuthAndRbacIntegrationTest {
         admin.setPasswordHash(passwordEncoder.encode("AdminSecret#2026"));
         admin.setRole(UserRole.ADMIN);
         admin.setEnabled(true);
+        admin.setEmailVerified(true);
         admin.setTokenVersion(1L);
         bankUserRepository.saveAndFlush(admin);
 
@@ -281,13 +355,31 @@ class AuthAndRbacIntegrationTest {
                                   "email": "mismatch@example.com",
                                   "phone": "9876543210",
                                   "password": "AliceSecret#2026",
-                                  "confirmPassword": "DifferentSecret#2026"
+                                  "confirmPassword": "DifferentSecret#2026",
+                                  "verificationToken": "unused"
                                 }
                                 """))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value("Passwords do not match."));
 
-        // Customer A signs up publicly with matching confirmPassword
+        // Unverified customer signup is rejected with 400
+        mockMvc.perform(post("/api/auth/customer/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "username": "unverified.cust",
+                                  "fullName": "Unverified Customer",
+                                  "email": "unverified@example.com",
+                                  "phone": "9876543210",
+                                  "password": "AliceSecret#2026",
+                                  "confirmPassword": "AliceSecret#2026",
+                                  "verificationToken": "fake-unverified-token"
+                                }
+                                """))
+                .andExpect(status().isBadRequest());
+
+        // Customer A completes real OTP email verification and signs up publicly
+        String aliceVerifyToken = verifyEmailViaOtpFlow("alice.customer@example.com");
         MvcResult custASignup = mockMvc.perform(post("/api/auth/customer/signup")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -297,9 +389,10 @@ class AuthAndRbacIntegrationTest {
                                   "email": "alice.customer@example.com",
                                   "phone": "9876543211",
                                   "password": "AliceSecret#2026",
-                                  "confirmPassword": "AliceSecret#2026"
+                                  "confirmPassword": "AliceSecret#2026",
+                                  "verificationToken": "%s"
                                 }
-                                """))
+                                """.formatted(aliceVerifyToken)))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.user.role").value("CUSTOMER"))
                 .andExpect(jsonPath("$.user.customerId").isNumber())
@@ -318,9 +411,10 @@ class AuthAndRbacIntegrationTest {
                                   "email": "alice.customer@example.com",
                                   "phone": "9999999999",
                                   "password": "EvilSecret#2026",
-                                  "confirmPassword": "EvilSecret#2026"
+                                  "confirmPassword": "EvilSecret#2026",
+                                  "verificationToken": "%s"
                                 }
-                                """))
+                                """.formatted(aliceVerifyToken)))
                 .andExpect(status().isConflict());
 
         // 4. Direct self-creation POST /api/customer/accounts is blocked; Alice submits account opening request (PENDING)
@@ -348,6 +442,7 @@ class AuthAndRbacIntegrationTest {
                 .get("createdAccountId").asLong();
 
         // 5. Customer B signs up, submits account request, and Admin approves
+        String bobVerifyToken = seedVerifiedToken("bob.customer@example.com");
         MvcResult custBSignup = mockMvc.perform(post("/api/auth/customer/signup")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -357,9 +452,10 @@ class AuthAndRbacIntegrationTest {
                                   "email": "bob.customer@example.com",
                                   "phone": "9876543212",
                                   "password": "BobSecret#2026",
-                                  "confirmPassword": "BobSecret#2026"
+                                  "confirmPassword": "BobSecret#2026",
+                                  "verificationToken": "%s"
                                 }
-                                """))
+                                """.formatted(bobVerifyToken)))
                 .andExpect(status().isCreated())
                 .andReturn();
         String bobToken = objectMapper.readTree(custBSignup.getResponse().getContentAsString()).get("token").asText();

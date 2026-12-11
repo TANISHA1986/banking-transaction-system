@@ -69,6 +69,7 @@ class TransactionLoggingAndMdcTest {
     @Mock private CustomerRepository customerRepository;
     @Mock private AuthenticationManager authenticationManager;
     @Mock private JwtService jwtService;
+    @Mock private EmailVerificationService emailVerificationService;
 
     @Test
     void transactionLifecycle_ShouldEmitStructuredLogsAndRestoreMdcAfterSuccessAndFailure() {
@@ -211,7 +212,7 @@ class TransactionLoggingAndMdcTest {
     void authLogs_ShouldNeverContainPasswordsConfirmPasswordOrJwtTokens() {
         PasswordEncoder encoder = new BCryptPasswordEncoder();
         AuthService authService = new AuthService(
-                authenticationManager, bankUserRepository, customerRepository, encoder, jwtService);
+                authenticationManager, bankUserRepository, customerRepository, encoder, jwtService, emailVerificationService);
 
         Logger authLogger = (Logger) LoggerFactory.getLogger(AuthService.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
@@ -237,7 +238,7 @@ class TransactionLoggingAndMdcTest {
 
             authService.customerSignup(new CustomerSignupRequest(
                     "log.cust", "Log Customer", "log.cust@example.com", "9876543210",
-                    "UltraSecretPass#99", "UltraSecretPass#99"));
+                    "UltraSecretPass#99", "UltraSecretPass#99", "verify-tok-log"));
 
             BankUser user = new BankUser();
             user.setUsername("log.cust");

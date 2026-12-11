@@ -2,6 +2,7 @@ package com.newgen.banking.service;
 
 import com.newgen.banking.entity.AccountOpeningRequestStatus;
 import com.newgen.banking.entity.BankUser;
+import com.newgen.banking.entity.EmailVerification;
 import com.newgen.banking.entity.NotificationStatus;
 import com.newgen.banking.entity.UserRole;
 import com.newgen.banking.repository.AccountOpeningRequestRepository;
@@ -9,8 +10,11 @@ import com.newgen.banking.repository.AccountRepository;
 import com.newgen.banking.repository.BankTransactionRepository;
 import com.newgen.banking.repository.BankUserRepository;
 import com.newgen.banking.repository.CustomerRepository;
+import com.newgen.banking.repository.EmailVerificationRepository;
 import com.newgen.banking.repository.FailedTransactionRepository;
 import com.newgen.banking.repository.TransactionAuditRepository;
+import jakarta.mail.Session;
+import jakarta.mail.internet.MimeMessage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,7 +24,6 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.mail.MailSendException;
-import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
@@ -32,8 +35,10 @@ import tools.jackson.databind.ObjectMapper;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -46,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -73,6 +79,7 @@ class AccountOpeningWorkflowIntegrationTest {
     @Autowired private BankTransactionRepository bankTransactionRepository;
     @Autowired private TransactionAuditRepository transactionAuditRepository;
     @Autowired private FailedTransactionRepository failedTransactionRepository;
+    @Autowired private EmailVerificationRepository emailVerificationRepository;
     @Autowired private TransactionTemplate transactionTemplate;
 
     @MockitoBean
@@ -87,6 +94,8 @@ class AccountOpeningWorkflowIntegrationTest {
             assertTrue(url.contains("banking_test_db"),
                     "Workflow tests must run exclusively against banking_test_db, found: " + url);
         }
+        lenient().when(javaMailSender.createMimeMessage())
+                .thenAnswer(inv -> new MimeMessage((Session) null));
         cleanAllTables();
     }
 
@@ -104,7 +113,23 @@ class AccountOpeningWorkflowIntegrationTest {
             accountRepository.deleteAllInBatch();
             bankUserRepository.deleteAllInBatch();
             customerRepository.deleteAllInBatch();
+            emailVerificationRepository.deleteAllInBatch();
         });
+    }
+
+    private String seedVerifiedToken(String email) {
+        EmailVerification ev = new EmailVerification();
+        ev.setEmail(email);
+        ev.setOtpHash(passwordEncoder.encode("000000"));
+        ev.setExpiresAt(LocalDateTime.now().plusMinutes(10));
+        ev.setLastSentAt(LocalDateTime.now());
+        ev.setVerified(true);
+        ev.setVerifiedAt(LocalDateTime.now());
+        String token = UUID.randomUUID().toString();
+        ev.setVerificationToken(token);
+        ev.setVerificationExpiresAt(LocalDateTime.now().plusMinutes(30));
+        emailVerificationRepository.saveAndFlush(ev);
+        return token;
     }
 
     private String seedAndLoginStaff(String username, UserRole role) throws Exception {
@@ -115,6 +140,7 @@ class AccountOpeningWorkflowIntegrationTest {
         user.setPasswordHash(passwordEncoder.encode("StaffSecret#2026"));
         user.setRole(role);
         user.setEnabled(true);
+        user.setEmailVerified(true);
         user.setTokenVersion(1L);
         bankUserRepository.saveAndFlush(user);
 
@@ -131,7 +157,8 @@ class AccountOpeningWorkflowIntegrationTest {
         String adminToken = seedAndLoginStaff("wf.admin", UserRole.ADMIN);
         String operatorToken = seedAndLoginStaff("wf.operator", UserRole.OPERATOR);
 
-        // 1. Customer signup succeeds with matching confirmPassword and creates NO bank account
+        // 1. Customer signup succeeds with verified email & matching confirmPassword and creates NO bank account
+        String rohanVerifyToken = seedVerifiedToken("rohan.verma@example.com");
         MvcResult signupRes = mockMvc.perform(post("/api/auth/customer/signup")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -141,9 +168,10 @@ class AccountOpeningWorkflowIntegrationTest {
                                   "email": "rohan.verma@example.com",
                                   "phone": "9876501234",
                                   "password": "RohanSecret#2026",
-                                  "confirmPassword": "RohanSecret#2026"
+                                  "confirmPassword": "RohanSecret#2026",
+                                  "verificationToken": "%s"
                                 }
-                                """))
+                                """.formatted(rohanVerifyToken)))
                 .andExpect(status().isCreated())
                 .andReturn();
         String customerToken = objectMapper.readTree(signupRes.getResponse().getContentAsString()).get("token").asText();
@@ -185,11 +213,11 @@ class AccountOpeningWorkflowIntegrationTest {
                 .andExpect(jsonPath("$.notificationStatus").value("SENT"));
         assertEquals(1L, accountRepository.count());
 
-        ArgumentCaptor<SimpleMailMessage> mailCaptor = ArgumentCaptor.forClass(SimpleMailMessage.class);
+        ArgumentCaptor<MimeMessage> mailCaptor = ArgumentCaptor.forClass(MimeMessage.class);
         verify(javaMailSender, times(1)).send(mailCaptor.capture());
         assertEquals(AccountOpeningEmailService.APPROVAL_SUBJECT, mailCaptor.getValue().getSubject());
-        assertEquals("rohan.verma@example.com", mailCaptor.getValue().getTo()[0]);
-        assertTrue(mailCaptor.getValue().getText().contains(savingsReqCode));
+        assertEquals("rohan.verma@example.com", mailCaptor.getValue().getAllRecipients()[0].toString());
+        assertTrue(extractMessageText(mailCaptor.getValue()).contains(savingsReqCode));
 
         // 4. Customer submits CURRENT request; SMTP fails during rejection -> status remains REJECTED & retry succeeds
         MvcResult submitCurrent = mockMvc.perform(post("/api/customer/account-requests")
@@ -200,7 +228,7 @@ class AccountOpeningWorkflowIntegrationTest {
                 .andReturn();
         long currentReqId = objectMapper.readTree(submitCurrent.getResponse().getContentAsString()).get("id").asLong();
 
-        doThrow(new MailSendException("Simulated SMTP outage")).when(javaMailSender).send(any(SimpleMailMessage.class));
+        doThrow(new MailSendException("Simulated SMTP outage")).when(javaMailSender).send(any(MimeMessage.class));
         mockMvc.perform(post("/api/admin/account-requests/" + currentReqId + "/reject")
                         .header("Authorization", "Bearer " + adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -221,7 +249,7 @@ class AccountOpeningWorkflowIntegrationTest {
                 .andExpect(jsonPath("$[0].rejectionReason").value("Additional business KYC required"));
 
         // Retry notification recovers cleanly once SMTP comes back
-        doNothing().when(javaMailSender).send(any(SimpleMailMessage.class));
+        doNothing().when(javaMailSender).send(any(MimeMessage.class));
         mockMvc.perform(post("/api/admin/account-requests/" + currentReqId + "/retry-notification")
                         .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
@@ -232,6 +260,7 @@ class AccountOpeningWorkflowIntegrationTest {
     void concurrentAdminApprovals_ShouldCreateStrictlyOneBankAccount() throws Exception {
         String adminToken = seedAndLoginStaff("race.admin", UserRole.ADMIN);
 
+        String raceVerifyToken = seedVerifiedToken("race.cust@example.com");
         MvcResult signupRes = mockMvc.perform(post("/api/auth/customer/signup")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -241,9 +270,10 @@ class AccountOpeningWorkflowIntegrationTest {
                                   "email": "race.cust@example.com",
                                   "phone": "9876540000",
                                   "password": "RaceSecret#2026",
-                                  "confirmPassword": "RaceSecret#2026"
+                                  "confirmPassword": "RaceSecret#2026",
+                                  "verificationToken": "%s"
                                 }
-                                """))
+                                """.formatted(raceVerifyToken)))
                 .andExpect(status().isCreated())
                 .andReturn();
         String customerToken = objectMapper.readTree(signupRes.getResponse().getContentAsString()).get("token").asText();
@@ -293,5 +323,21 @@ class AccountOpeningWorkflowIntegrationTest {
         assertEquals(1L, conflictCount, "Second concurrent approval must fail with 409; statuses=" + statuses);
         assertEquals(1L, accountRepository.count(), "Strictly one bank account must exist");
         assertEquals(AccountOpeningRequestStatus.APPROVED, requestRepository.findById(reqId).orElseThrow().getStatus());
+    }
+
+    private String extractMessageText(MimeMessage message) throws Exception {
+        message.saveChanges();
+        return extractContentRecursive(message.getContent());
+    }
+
+    private String extractContentRecursive(Object content) throws Exception {
+        if (content instanceof jakarta.mail.Multipart multipart) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < multipart.getCount(); i++) {
+                sb.append(extractContentRecursive(multipart.getBodyPart(i).getContent())).append('\n');
+            }
+            return sb.toString();
+        }
+        return String.valueOf(content);
     }
 }

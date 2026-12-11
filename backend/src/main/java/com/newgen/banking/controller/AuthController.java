@@ -2,10 +2,15 @@ package com.newgen.banking.controller;
 
 import com.newgen.banking.dto.ChangePasswordRequest;
 import com.newgen.banking.dto.CustomerSignupRequest;
+import com.newgen.banking.dto.EmailOtpSendResponse;
+import com.newgen.banking.dto.EmailOtpVerifyResponse;
 import com.newgen.banking.dto.LoginRequest;
 import com.newgen.banking.dto.LoginResponse;
+import com.newgen.banking.dto.SendEmailOtpRequest;
 import com.newgen.banking.dto.UserSummaryDto;
+import com.newgen.banking.dto.VerifyEmailOtpRequest;
 import com.newgen.banking.service.AuthService;
+import com.newgen.banking.service.EmailVerificationService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -27,14 +32,28 @@ import java.util.Map;
 public class AuthController {
 
     private final AuthService authService;
+    private final EmailVerificationService emailVerificationService;
 
-    public AuthController(AuthService authService) {
+    public AuthController(AuthService authService, EmailVerificationService emailVerificationService) {
         this.authService = authService;
+        this.emailVerificationService = emailVerificationService;
     }
 
     @PostMapping("/login")
     public ResponseEntity<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
         return ResponseEntity.ok(authService.login(request));
+    }
+
+    @PostMapping("/customer/email-otp/send")
+    public ResponseEntity<EmailOtpSendResponse> sendCustomerSignupOtp(
+            @Valid @RequestBody SendEmailOtpRequest request) {
+        return ResponseEntity.ok(emailVerificationService.sendSignupOtp(request));
+    }
+
+    @PostMapping("/customer/email-otp/verify")
+    public ResponseEntity<EmailOtpVerifyResponse> verifyCustomerSignupOtp(
+            @Valid @RequestBody VerifyEmailOtpRequest request) {
+        return ResponseEntity.ok(emailVerificationService.verifySignupOtp(request));
     }
 
     @PostMapping("/customer/signup")

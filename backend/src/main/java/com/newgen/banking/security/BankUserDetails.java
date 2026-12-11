@@ -22,6 +22,7 @@ public class BankUserDetails implements UserDetails {
     private final UserRole role;
     private final Long customerId;
     private final boolean enabled;
+    private final boolean emailVerified;
     private final long tokenVersion;
     private final Collection<? extends GrantedAuthority> authorities;
 
@@ -34,6 +35,7 @@ public class BankUserDetails implements UserDetails {
         this.role = user.getRole();
         this.customerId = user.getCustomer() != null ? user.getCustomer().getId() : null;
         this.enabled = user.isEnabled();
+        this.emailVerified = user.isEmailVerified();
         this.tokenVersion = user.getTokenVersion();
         this.authorities = List.of(new SimpleGrantedAuthority("ROLE_" + user.getRole().name()));
     }
@@ -60,6 +62,10 @@ public class BankUserDetails implements UserDetails {
 
     public long getTokenVersion() {
         return tokenVersion;
+    }
+
+    public boolean isEmailVerified() {
+        return emailVerified;
     }
 
     @Override

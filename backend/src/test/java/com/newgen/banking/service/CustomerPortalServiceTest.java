@@ -188,6 +188,8 @@ class CustomerPortalServiceTest {
         user.setFullName("Original Name");
         user.setEmail(email);
         user.setRole(UserRole.CUSTOMER);
+        user.setEnabled(true);
+        user.setEmailVerified(true);
         user.setCustomer(customer);
         return user;
     }

@@ -103,8 +103,9 @@ $env:TEST_DB_PASSWORD = "your_postgres_password"
 | `MAIL_PORT` | No | `587` | SMTP port |
 | `MAIL_USERNAME` | Optional (SMTP email) | — | SMTP authentication username / sender login |
 | `MAIL_PASSWORD` | Optional (SMTP email) | — | SMTP authentication password / app password |
-| `BANKCORE_MAIL_ENABLED` | No | `true` | Enables/disables approval & rejection email dispatch |
-| `BANKCORE_MAIL_FROM` | No | `MAIL_USERNAME` | Override `From` address on decision emails |
+| `BANKCORE_MAIL_ENABLED` | No | `true` | Enables/disables approval, rejection & OTP email dispatch |
+| `MAIL_FROM` | No | `MAIL_USERNAME` | Preferred `From` address on outbound BankCore emails (falls back to `BANKCORE_MAIL_FROM`) |
+| `BANKCORE_MAIL_FROM` | No | `MAIL_USERNAME` | Legacy fallback `From` address alias |
 
 ---
 
@@ -129,9 +130,10 @@ psql -U postgres -d banking_db -f database/ddl/004_performance_indexes.sql
 psql -U postgres -d banking_db -f database/ddl/005_create_users.sql
 psql -U postgres -d banking_db -f database/ddl/006_add_customer_portal_role.sql
 psql -U postgres -d banking_db -f database/ddl/007_create_account_opening_requests.sql
+psql -U postgres -d banking_db -f database/ddl/008_create_email_verifications.sql
 ```
 
-> `spring.jpa.hibernate.ddl-auto` is `none` in `application.properties` and `validate` in `application-test.properties` (`banking_test_db` automatically initializes `001`–`007` via `spring.sql.init.schema-locations`).
+> `spring.jpa.hibernate.ddl-auto` is `none` in `application.properties` (`SchemaMigrationInitializer` automatically applies additive migrations `006`–`008` idempotently on boot without altering existing rows) and `validate` in `application-test.properties` (`banking_test_db` automatically initializes `001`–`008` via `spring.sql.init.schema-locations`).
 
 ---
 

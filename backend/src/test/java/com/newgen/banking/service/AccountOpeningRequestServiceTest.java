@@ -20,6 +20,8 @@ import com.newgen.banking.repository.AccountOpeningRequestRepository;
 import com.newgen.banking.repository.AccountRepository;
 import com.newgen.banking.repository.BankUserRepository;
 import com.newgen.banking.repository.CustomerRepository;
+import jakarta.mail.Session;
+import jakarta.mail.internet.MimeMessage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -28,16 +30,17 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.mail.MailSendException;
-import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -68,6 +71,8 @@ class AccountOpeningRequestServiceTest {
         @SuppressWarnings("unchecked")
         ObjectProvider<JavaMailSender> mailProvider = mock(ObjectProvider.class);
         lenient().when(mailProvider.getIfAvailable()).thenReturn(javaMailSender);
+        lenient().when(javaMailSender.createMimeMessage())
+                .thenAnswer(inv -> new MimeMessage((Session) null));
 
         MailProperties mailProperties = new MailProperties();
         mailProperties.setEnabled(true);
@@ -116,7 +121,7 @@ class AccountOpeningRequestServiceTest {
     }
 
     @Test
-    void approveRequest_ShouldCreateAccountAndSendApprovalEmail() {
+    void approveRequest_ShouldCreateAccountAndSendApprovalEmail() throws Exception {
         Customer customer = buildCustomer(15L, "Aarav Sharma", "aarav@example.com");
         BankUser admin = buildUser(1L, "root.admin", UserRole.ADMIN);
         AccountOpeningRequest pending = buildPendingRequest(70L, "REQ-APP-001", customer, AccountType.SAVINGS);
@@ -141,17 +146,20 @@ class AccountOpeningRequestServiceTest {
         assertEquals(NotificationStatus.SENT, approved.notificationStatus());
         assertNotNull(approved.reviewedAt());
 
-        ArgumentCaptor<SimpleMailMessage> mailCaptor = ArgumentCaptor.forClass(SimpleMailMessage.class);
+        ArgumentCaptor<MimeMessage> mailCaptor = ArgumentCaptor.forClass(MimeMessage.class);
         verify(javaMailSender).send(mailCaptor.capture());
-        SimpleMailMessage email = mailCaptor.getValue();
+        MimeMessage email = mailCaptor.getValue();
         assertEquals(AccountOpeningEmailService.APPROVAL_SUBJECT, email.getSubject());
-        assertEquals("aarav@example.com", email.getTo()[0]);
-        assertTrue(email.getText().contains("REQ-APP-001"));
-        assertTrue(email.getText().contains("NG1000000101"));
+        assertEquals("aarav@example.com", email.getAllRecipients()[0].toString());
+        String content = extractMessageText(email);
+        assertTrue(content.contains("Aarav Sharma"));
+        assertTrue(content.contains("REQ-APP-001"));
+        assertTrue(content.contains("NG1000000101"));
+        assertTrue(content.contains("APPROVED"));
     }
 
     @Test
-    void approveRequest_ShouldKeepApprovedAccountEvenWhenSmtpFailsAndSupportRetry() {
+    void approveRequest_ShouldKeepApprovedAccountEvenWhenSmtpFailsAndSanitizeError() {
         Customer customer = buildCustomer(15L, "Aarav Sharma", "aarav@example.com");
         BankUser admin = buildUser(1L, "root.admin", UserRole.ADMIN);
         AccountOpeningRequest pending = buildPendingRequest(71L, "REQ-SMTP-FAIL", customer, AccountType.CURRENT);
@@ -168,18 +176,19 @@ class AccountOpeningRequestServiceTest {
                         LocalDateTime.now(), LocalDateTime.now()));
         when(accountRepository.getReferenceById(102L)).thenReturn(createdEntity);
         when(requestRepository.saveAndFlush(any(AccountOpeningRequest.class))).thenAnswer(inv -> inv.getArgument(0));
-        doThrow(new MailSendException("SMTP timeout")).when(javaMailSender).send(any(SimpleMailMessage.class));
+        doThrow(new MailSendException("SMTP timeout internal-secret-host"))
+                .when(javaMailSender).send(any(MimeMessage.class));
 
         AccountOpeningRequestResponse approved = service.approveRequest(71L, "root.admin");
 
         assertEquals(AccountOpeningRequestStatus.APPROVED, approved.status());
         assertEquals(102L, approved.createdAccountId());
         assertEquals(NotificationStatus.FAILED, approved.notificationStatus());
-        assertTrue(approved.notificationError().contains("MailSendException"));
+        assertFalse(approved.notificationError().contains("internal-secret-host"));
     }
 
     @Test
-    void rejectRequest_ShouldNotCreateAccountSendRejectionEmailAndBlockOperatorRole() {
+    void rejectRequest_ShouldNotCreateAccountSendRejectionEmailAndBlockOperatorRole() throws Exception {
         Customer customer = buildCustomer(15L, "Aarav Sharma", "aarav@example.com");
         BankUser admin = buildUser(1L, "root.admin", UserRole.ADMIN);
         BankUser operator = buildUser(2L, "teller.op", UserRole.OPERATOR);
@@ -203,10 +212,74 @@ class AccountOpeningRequestServiceTest {
         assertEquals(NotificationStatus.SENT, rejected.notificationStatus());
         verify(accountService, never()).createAccount(any());
 
-        ArgumentCaptor<SimpleMailMessage> mailCaptor = ArgumentCaptor.forClass(SimpleMailMessage.class);
+        ArgumentCaptor<MimeMessage> mailCaptor = ArgumentCaptor.forClass(MimeMessage.class);
         verify(javaMailSender).send(mailCaptor.capture());
         assertEquals(AccountOpeningEmailService.REJECTION_SUBJECT, mailCaptor.getValue().getSubject());
-        assertTrue(mailCaptor.getValue().getText().contains("KYC verification incomplete"));
+        assertEquals("aarav@example.com", mailCaptor.getValue().getAllRecipients()[0].toString());
+        String content = extractMessageText(mailCaptor.getValue());
+        assertTrue(content.contains("Aarav Sharma"));
+        assertTrue(content.contains("REQ-REJ-001"));
+        assertTrue(content.contains("KYC verification incomplete"));
+        assertTrue(content.contains("REJECTED"));
+    }
+
+    @Test
+    void approveAndRetry_ShouldNotSendEmailWhenDbFailsOrNotificationAlreadySent() {
+        Customer customer = buildCustomer(15L, "Aarav Sharma", "aarav@example.com");
+        BankUser admin = buildUser(1L, "root.admin", UserRole.ADMIN);
+        AccountOpeningRequest alreadyApproved = buildPendingRequest(75L, "REQ-SENT-75", customer, AccountType.SAVINGS);
+        alreadyApproved.setStatus(AccountOpeningRequestStatus.APPROVED);
+        alreadyApproved.setNotificationStatus(NotificationStatus.SENT);
+
+        when(bankUserRepository.findByUsernameIgnoreCase("root.admin")).thenReturn(Optional.of(admin));
+        when(requestRepository.findByIdForUpdate(75L)).thenReturn(Optional.of(alreadyApproved));
+
+        // Repeated approval throws DuplicateResourceException and sends zero emails
+        assertThrows(DuplicateResourceException.class, () -> service.approveRequest(75L, "root.admin"));
+        // Repeated retry-notification when SENT throws DuplicateResourceException and sends zero duplicate emails
+        assertThrows(DuplicateResourceException.class, () -> service.retryNotification(75L, "root.admin"));
+        verify(javaMailSender, never()).send(any(MimeMessage.class));
+    }
+
+    @Test
+    void retryNotification_ShouldDeliverFailedNotificationWithoutRecreatingAccountAndBlockSecondRetry() throws Exception {
+        Customer customer = buildCustomer(12L, "Tanisha", "tanisha@example.com");
+        BankUser admin = buildUser(1L, "root.admin", UserRole.ADMIN);
+        Account existingAccount = new Account();
+        existingAccount.setId(18L);
+        existingAccount.setAccountNumber("NG1000000018");
+
+        AccountOpeningRequest failedEmailApprovedReq = buildPendingRequest(
+                18L, "REQ-D1E5634E4B92", customer, AccountType.CURRENT);
+        failedEmailApprovedReq.setStatus(AccountOpeningRequestStatus.APPROVED);
+        failedEmailApprovedReq.setCreatedAccount(existingAccount);
+        failedEmailApprovedReq.setReviewedBy(admin);
+        failedEmailApprovedReq.setReviewedAt(LocalDateTime.now().minusMinutes(2));
+        failedEmailApprovedReq.setNotificationStatus(NotificationStatus.FAILED);
+        failedEmailApprovedReq.setNotificationError("SMTP authentication failed");
+
+        when(bankUserRepository.findByUsernameIgnoreCase("root.admin")).thenReturn(Optional.of(admin));
+        when(requestRepository.findByIdForUpdate(18L)).thenReturn(Optional.of(failedEmailApprovedReq));
+        when(requestRepository.findWithDetailsById(18L)).thenReturn(Optional.of(failedEmailApprovedReq));
+        when(requestRepository.saveAndFlush(any(AccountOpeningRequest.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        AccountOpeningRequestResponse retried = service.retryNotification(18L, "root.admin");
+
+        assertEquals(AccountOpeningRequestStatus.APPROVED, retried.status());
+        assertEquals("NG1000000018", retried.createdAccountNumber());
+        assertEquals(NotificationStatus.SENT, retried.notificationStatus());
+        verifyNoInteractions(accountService);
+
+        ArgumentCaptor<MimeMessage> mailCaptor = ArgumentCaptor.forClass(MimeMessage.class);
+        verify(javaMailSender).send(mailCaptor.capture());
+        assertEquals("tanisha@example.com", mailCaptor.getValue().getAllRecipients()[0].toString());
+        String text = extractMessageText(mailCaptor.getValue());
+        assertTrue(text.contains("REQ-D1E5634E4B92"));
+        assertTrue(text.contains("NG1000000018"));
+
+        // Second retry once SENT must be blocked without sending a duplicate email
+        assertThrows(DuplicateResourceException.class, () -> service.retryNotification(18L, "root.admin"));
+        verify(javaMailSender).send(any(MimeMessage.class));
     }
 
     @Test
@@ -216,6 +289,17 @@ class AccountOpeningRequestServiceTest {
         when(requestRepository.findWithDetailsByRequestId("REQ-OWN-80")).thenReturn(Optional.of(req));
 
         assertThrows(AccessDeniedException.class, () -> service.getOwnRequest(99L, "REQ-OWN-80"));
+    }
+
+    @Test
+    void getOwnRequests_ShouldReturnEmptyListWhenNoneAndRejectMissingCustomerId() {
+        when(requestRepository.findByCustomerIdOrderByRequestedAtDesc(15L)).thenReturn(List.of());
+
+        List<AccountOpeningRequestResponse> results = service.getOwnRequests(15L);
+        assertTrue(results.isEmpty());
+
+        assertThrows(AccessDeniedException.class, () -> service.getOwnRequests(null));
+        assertThrows(AccessDeniedException.class, () -> service.getOwnRequests(0L));
     }
 
     private Customer buildCustomer(Long id, String name, String email) {
@@ -246,5 +330,21 @@ class AccountOpeningRequestServiceTest {
         r.setStatus(AccountOpeningRequestStatus.PENDING);
         r.setRequestedAt(LocalDateTime.now());
         return r;
+    }
+
+    private String extractMessageText(MimeMessage message) throws Exception {
+        message.saveChanges();
+        return extractContentRecursive(message.getContent());
+    }
+
+    private String extractContentRecursive(Object content) throws Exception {
+        if (content instanceof jakarta.mail.Multipart multipart) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < multipart.getCount(); i++) {
+                sb.append(extractContentRecursive(multipart.getBodyPart(i).getContent())).append('\n');
+            }
+            return sb.toString();
+        }
+        return String.valueOf(content);
     }
 }

@@ -12,11 +12,13 @@ import com.newgen.banking.exception.DuplicateResourceException;
 import com.newgen.banking.repository.BankUserRepository;
 import com.newgen.banking.repository.CustomerRepository;
 import com.newgen.banking.security.JwtService;
+import com.newgen.banking.validation.BankEmailValidator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -40,18 +42,21 @@ public class AuthService {
     private final CustomerRepository customerRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
+    private final EmailVerificationService emailVerificationService;
 
     public AuthService(
             AuthenticationManager authenticationManager,
             BankUserRepository bankUserRepository,
             CustomerRepository customerRepository,
             PasswordEncoder passwordEncoder,
-            JwtService jwtService) {
+            JwtService jwtService,
+            EmailVerificationService emailVerificationService) {
         this.authenticationManager = authenticationManager;
         this.bankUserRepository = bankUserRepository;
         this.customerRepository = customerRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
+        this.emailVerificationService = emailVerificationService;
     }
 
     @Transactional(readOnly = true)
@@ -72,6 +77,12 @@ public class AuthService {
             BankUser user = bankUserRepository.findByUsernameIgnoreCase(normalizedUsername)
                     .orElseThrow(() -> new BadCredentialsException("Invalid username or password"));
 
+            if (user.getRole() == UserRole.CUSTOMER && !user.isEmailVerified()) {
+                log.warn("op=AUTH_LOGIN username={} result=REJECTED reason=EMAIL_NOT_VERIFIED",
+                        user.getUsername());
+                throw new DisabledException("Email verification is required before signing in.");
+            }
+
             String token = jwtService.generateToken(user);
             Instant expiresAt = jwtService.extractExpiration(token);
             log.info("op=AUTH_LOGIN username={} role={} result=SUCCESS", user.getUsername(), user.getRole());
@@ -90,7 +101,10 @@ public class AuthService {
         }
         String normalizedUsername = request.username().trim().toLowerCase(Locale.ROOT);
         String normalizedFullName = request.fullName().trim();
-        String normalizedEmail = request.email().trim().toLowerCase(Locale.ROOT);
+        if (!BankEmailValidator.isValidEmail(request.email())) {
+            throw new IllegalArgumentException("Enter a valid email address");
+        }
+        String normalizedEmail = BankEmailValidator.normalizeEmail(request.email());
         String normalizedPhone = (request.phone() == null || request.phone().isBlank())
                 ? null
                 : request.phone().trim();
@@ -104,11 +118,14 @@ public class AuthService {
         // Account-takeover prevention: public signup must never attach to a pre-existing Customer profile.
         if (customerRepository.existsByEmailIgnoreCase(normalizedEmail)) {
             log.warn("op=AUTH_CUSTOMER_SIGNUP email={} result=REJECTED reason=EXISTING_CUSTOMER_TAKEOVER_GUARD",
-                    maskEmail(normalizedEmail));
+                    BankEmailValidator.maskEmail(normalizedEmail));
             throw new DuplicateResourceException(
                     "A customer profile with email '" + normalizedEmail
                             + "' already exists. Please contact a BankCore administrator to link portal access.");
         }
+
+        // Enforce email ownership verification before persisting customer or portal account.
+        emailVerificationService.consumeVerifiedEmailToken(normalizedEmail, request.verificationToken());
 
         Customer customer = new Customer();
         customer.setFullName(normalizedFullName);
@@ -124,6 +141,7 @@ public class AuthService {
         user.setRole(UserRole.CUSTOMER);
         user.setCustomer(savedCustomer);
         user.setEnabled(true);
+        user.setEmailVerified(true);
         user.setTokenVersion(1L);
         BankUser savedUser = bankUserRepository.save(user);
 
@@ -190,16 +208,5 @@ public class AuthService {
         } else {
             MDC.put("op", prevOp);
         }
-    }
-
-    private static String maskEmail(String email) {
-        if (email == null || !email.contains("@")) {
-            return "***";
-        }
-        int at = email.indexOf('@');
-        if (at <= 1) {
-            return "***" + email.substring(at);
-        }
-        return email.charAt(0) + "***" + email.substring(at);
     }
 }

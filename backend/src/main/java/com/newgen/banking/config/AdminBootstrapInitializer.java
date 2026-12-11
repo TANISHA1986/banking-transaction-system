@@ -76,6 +76,7 @@ public class AdminBootstrapInitializer implements ApplicationRunner {
         admin.setPasswordHash(passwordEncoder.encode(rawPassword));
         admin.setRole(UserRole.ADMIN);
         admin.setEnabled(true);
+        admin.setEmailVerified(true);
         admin.setTokenVersion(1L);
 
         bankUserRepository.save(admin);
